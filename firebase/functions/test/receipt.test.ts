@@ -59,6 +59,16 @@ describe("receipt reading: the model's answer", () => {
     expect(r.lines[3]).toMatchObject({ amount: null, unit: null, lineTotal: null, category: "OTHER" });
   });
 
+  it("keeps the item count the receipt states, and drops nonsense", () => {
+    const make = (itemCount: unknown) => parseReceipt(JSON.stringify({ store: "", date: "", total: 0, itemCount, lines: [] }))!.itemCount;
+    expect(make(85)).toBe(85);
+    expect(make(0)).toBeNull();
+    expect(make(-3)).toBeNull();
+    expect(make(2.5)).toBeNull();
+    expect(make("85")).toBeNull();
+    expect(make(99999)).toBeNull();
+  });
+
   it("is null when it is not the expected JSON", () => {
     expect(parseReceipt(undefined)).toBeNull();
     expect(parseReceipt("not json")).toBeNull();
@@ -67,7 +77,7 @@ describe("receipt reading: the model's answer", () => {
 
   it("an unreadable total and date are null, not zero", () => {
     const r = parseReceipt(JSON.stringify({ store: "", date: "", total: 0, lines: [] }))!;
-    expect(r).toEqual({ store: null, date: null, total: null, lines: [] });
+    expect(r).toEqual({ store: null, date: null, total: null, itemCount: null, lines: [] });
   });
 });
 

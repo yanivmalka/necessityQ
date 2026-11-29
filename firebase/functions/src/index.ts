@@ -380,6 +380,21 @@ export const interpretItems = onCall(
   },
 );
 
+/**
+ * Runs a callable's work; an error nobody expected (not an HttpsError) is logged in full and reaches the app with
+ * its kind and message, instead of the bare "INTERNAL" the platform would send, so a failure can be told apart.
+ */
+async function unexpectedAsReadable<T>(what: string, work: () => Promise<T>): Promise<T> {
+  try {
+    return await work();
+  } catch (e) {
+    if (e instanceof HttpsError) throw e;
+    const err = e instanceof Error ? e : new Error(String(e));
+    logger.error(`${what} crashed`, { name: err.name, message: err.message, stack: err.stack });
+    throw new HttpsError("internal", `שגיאה בשרת בקריאת הקבלה (${err.name}: ${err.message.slice(0, 160)})`);
+  }
+}
+
 /** One of the household's receipt readings of the day (a photo and a link count alike); refuses past the limit. */
 async function chargeReceipt(household: FirebaseFirestore.DocumentReference): Promise<void> {
   const usage = household.collection("usage").doc(`receipt-${dayKey(new Date())}`);
@@ -398,7 +413,7 @@ async function chargeReceipt(household: FirebaseFirestore.DocumentReference): Pr
  */
 export const readReceipt = onCall(
   { memory: "512MiB", timeoutSeconds: 90, invoker: "public" },
-  async (req) => {
+  (req) => unexpectedAsReadable("receipt", async () => {
     if (!req.auth) throw new HttpsError("unauthenticated", "sign in first");
     if (!geminiKey()) throw new HttpsError("failed-precondition", "GEMINI_API_KEY is not set");
     const request = validateReceiptRequest(req.data);
@@ -422,7 +437,7 @@ export const readReceipt = onCall(
     if (!receipt) throw new HttpsError("unavailable", "could not read the receipt");
     logger.info("receipt", { householdId, lines: receipt.lines.length, model });
     return receipt;
-  },
+  }),
 );
 
 /**
@@ -431,7 +446,7 @@ export const readReceipt = onCall(
  */
 export const readReceiptLink = onCall(
   { memory: "512MiB", timeoutSeconds: 120, invoker: "public" },
-  async (req) => {
+  (req) => unexpectedAsReadable("receipt link", async () => {
     if (!req.auth) throw new HttpsError("unauthenticated", "sign in first");
     if (!geminiKey()) throw new HttpsError("failed-precondition", "GEMINI_API_KEY is not set");
     const request = validateLinkRequest(req.data);
@@ -468,7 +483,7 @@ export const readReceiptLink = onCall(
     if (!receipt) throw new HttpsError("unavailable", "could not read the receipt");
     logger.info("receipt link", { householdId, kind: content.kind, lines: receipt.lines.length, model });
     return receipt;
-  },
+  }),
 );
 
 /**

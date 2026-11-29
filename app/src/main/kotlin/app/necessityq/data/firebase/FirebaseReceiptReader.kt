@@ -69,6 +69,7 @@ class FirebaseReceiptReader(private val functions: FirebaseFunctions) : ReceiptR
             store = (data["store"] as? String)?.trim()?.ifEmpty { null },
             date = (data["date"] as? String)?.trim()?.ifEmpty { null },
             total = (data["total"] as? Number)?.toDouble(),
+            itemCount = (data["itemCount"] as? Number)?.toInt()?.takeIf { it > 0 },
             lines = lines,
         )
     }

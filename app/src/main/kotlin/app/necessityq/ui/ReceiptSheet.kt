@@ -185,6 +185,17 @@ private fun ReceiptResultDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(bottom = 6.dp),
                 )
+                val unread = app.necessityq.domain.ReceiptImport.unreadItems(reading)
+                if (unread > 0) {
+                    // a web receipt shows its first items and a "show more" button: the rest are not in the link
+                    Text(
+                        "בקבלה ${reading.itemCount} פריטים, אבל נקראו רק ${reading.lines.size}. שאר הפריטים לא נטענו מהקישור. " +
+                            "כדי לרשום את כולם: פתחו את הקבלה בדפדפן, לחצו \"הצגת עוד\", וצלמו מסך.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(bottom = 6.dp),
+                    )
+                }
                 LazyColumn(Modifier.fillMaxWidth().heightIn(max = 380.dp)) {
                     items(result.items, key = { it.identity.id }) { item ->
                         val on = item.identity.id in chosen
