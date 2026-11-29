@@ -467,6 +467,16 @@ class ShoppingService(
         return HistoryReset(purchases.size, suppressions.size, recycled.size)
     }
 
+    /**
+     * Records the [chosen] products of a photographed receipt as purchases on the receipt's day ([ReceiptImport]), so
+     * the rhythm and the usual amounts learn from them. Idempotent: the same receipt twice records once. Returns how many.
+     */
+    suspend fun importReceipt(householdId: String, userId: String, reading: ReceiptReading, chosen: List<ReceiptItem>): Int {
+        val purchases = ReceiptImport.purchases(reading, chosen, userId, clock.nowMillis(), householdPeople(householdId))
+        purchases.forEach { repository.addPurchase(householdId, it) }
+        return purchases.size
+    }
+
     suspend fun deletePurchase(householdId: String, purchase: Purchase) =
         repository.deletePurchase(householdId, purchase.id)
 

@@ -1,0 +1,224 @@
+package app.necessityq.ui
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Card
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.necessityq.domain.Quantity
+import app.necessityq.domain.ReceiptItem
+import app.necessityq.platform.ImageCodec
+import app.necessityq.ui.icons.Icons
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/**
+ * "קריאת קבלה" (in the history): a photo of a receipt, or a screenshot of the digital receipt that arrives by SMS,
+ * is read by the model into its products, which are recorded as purchases once the household confirms. Hidden in
+ * single-device mode (the reading is done in the cloud).
+ */
+@Composable
+fun ReceiptCard(vm: AppViewModel) {
+    if (!vm.receiptsAvailable) return
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val busy by vm.receipt.collectAsStateWithLifecycle()
+
+    fun read(uri: android.net.Uri) {
+        scope.launch {
+            val bitmap = withContext(Dispatchers.IO) { ImageCodec.fromUri(context, uri, ImageCodec.RECEIPT_SIDE) }
+            if (bitmap == null) vm.reportError("לא ניתן לקרוא את התמונה") else vm.readReceipt(bitmap)
+        }
+    }
+
+    val gallery = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri -> if (uri != null) read(uri) }
+    // the camera writes the full-size photo into a file of ours; kept across the activity being recreated
+    var cameraPath by rememberSaveable { mutableStateOf<String?>(null) }
+    val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { taken ->
+        val path = cameraPath
+        cameraPath = null
+        if (taken && path != null) {
+            val file = java.io.File(path)
+            scope.launch {
+                val bitmap = withContext(Dispatchers.IO) {
+                    ImageCodec.fromUri(context, android.net.Uri.fromFile(file), ImageCodec.RECEIPT_SIDE).also { file.delete() }
+                }
+                if (bitmap == null) vm.reportError("לא ניתן לקרוא את התמונה") else vm.readReceipt(bitmap)
+            }
+        }
+    }
+    fun openCamera() {
+        runCatching {
+            val (file, uri) = ImageCodec.newCameraFile(context)
+            cameraPath = file.absolutePath
+            camera.launch(uri)
+        }.onFailure { cameraPath = null; vm.reportError("לא ניתן לפתוח את המצלמה") }
+    }
+
+    Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("קריאת קבלה", fontWeight = FontWeight.SemiBold)
+            Text(
+                "צלמו קבלה, או בחרו צילום מסך של הקבלה הדיגיטלית שהגיעה ב-SMS. המוצרים נרשמים בהיסטוריה, והרשימה לומדת מהם.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = ::openCamera, enabled = busy == null, modifier = Modifier.weight(1f)) {
+                    Icon(Icons.Default.PhotoCamera, null)
+                    Text("  צילום")
+                }
+                OutlinedButton(
+                    onClick = { gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                    enabled = busy == null,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(Icons.Default.AttachFile, null)
+                    Text("  מהגלריה")
+                }
+            }
+        }
+    }
+}
+
+/** The receipt while it is read, and then its products to confirm (all checked; uncheck what is not wanted). */
+@Composable
+fun ReceiptSheet(vm: AppViewModel) {
+    val state by vm.receipt.collectAsStateWithLifecycle()
+    when (val s = state) {
+        null -> Unit
+        is AppViewModel.ReceiptState.Reading -> AlertDialog(
+            onDismissRequest = vm::closeReceipt,
+            icon = { Icon(Icons.Default.PhotoCamera, null) },
+            title = { Text("קורא את הקבלה…") },
+            text = {
+                Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CircularProgressIndicator()
+                    Text("זה לוקח כמה שניות.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = vm::closeReceipt) { Text("ביטול") } },
+        )
+        is AppViewModel.ReceiptState.Result -> ReceiptResultDialog(
+            s, onAdd = { vm.confirmReceipt(s, it) }, onDismiss = vm::closeReceipt,
+        )
+    }
+}
+
+@Composable
+private fun ReceiptResultDialog(
+    result: AppViewModel.ReceiptState.Result,
+    onAdd: (List<ReceiptItem>) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var chosen by remember(result) { mutableStateOf(result.items.map { it.identity.id }.toSet()) }
+    val reading = result.reading
+    val title = listOfNotNull(reading.store, reading.date?.let(::dayFirst)).joinToString(" · ").ifEmpty { "קבלה" }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column {
+                Text(
+                    buildString {
+                        append("זה מה שנקרא מהקבלה. מה שמסומן יירשם כנקנה")
+                        reading.date?.let { append(" ב-${dayFirst(it)}") }
+                        append(".")
+                        reading.total?.let { append(" סך הקבלה ${Quantity.formatNumber(it)} ₪.") }
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(bottom = 6.dp),
+                )
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 380.dp)) {
+                    items(result.items, key = { it.identity.id }) { item ->
+                        val on = item.identity.id in chosen
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .clickable { chosen = if (on) chosen - item.identity.id else chosen + item.identity.id }
+                                .padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(checked = on, onCheckedChange = null)
+                            Box(Modifier.size(10.dp).clip(CircleShape).background(categoryColor(item.identity.category)))
+                            Spacer(Modifier.width(8.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(item.identity.displayName)
+                                // the line as printed, so a wrong match is recognised
+                                if (item.rawName != item.identity.displayName) {
+                                    Text(
+                                        item.rawName,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(item.quantity.format(), style = MaterialTheme.typography.bodySmall)
+                                item.price?.let {
+                                    Text(
+                                        "${Quantity.formatNumber(it)} ₪",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onAdd(result.items.filter { it.identity.id in chosen }) },
+                enabled = chosen.isNotEmpty(),
+            ) { Text(if (chosen.size == result.items.size) "רישום בהיסטוריה" else "רישום ${chosen.size}") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("ביטול") } },
+    )
+}
+
+/** `2026-11-27` as `27.11.26`, the way an Israeli receipt writes it. */
+private fun dayFirst(isoDate: String): String {
+    val parts = isoDate.split("-")
+    return if (parts.size == 3) "${parts[2].toIntOrNull() ?: parts[2]}.${parts[1].toIntOrNull() ?: parts[1]}.${parts[0].takeLast(2)}" else isoDate
+}

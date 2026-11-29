@@ -517,6 +517,7 @@ private fun Root(vm: AppViewModel) {
                 ItemSheet(vm, itemId = itemId, itemName = name, onDismiss = { openProduct = null })
             }
             ScanSheet(vm)
+            ReceiptSheet(vm)
             }
         }
     }
