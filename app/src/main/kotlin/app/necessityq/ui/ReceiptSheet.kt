@@ -71,6 +71,8 @@ fun ReceiptCard(vm: AppViewModel) {
     }
 
     val gallery = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri -> if (uri != null) read(uri) }
+    // the receipt's own PDF ("להורדת מסמך המקור" on the receipt page): all its items, not only the first ten
+    val pdf = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri -> if (uri != null) vm.readReceiptUri(uri, "application/pdf") }
     // the camera writes the full-size photo into a file of ours; kept across the activity being recreated
     var cameraPath by rememberSaveable { mutableStateOf<String?>(null) }
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { taken ->
@@ -98,7 +100,7 @@ fun ReceiptCard(vm: AppViewModel) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("קריאת קבלה", fontWeight = FontWeight.SemiBold)
             Text(
-                "הדביקו את הקישור לקבלה הדיגיטלית מה-SMS (או פתחו אותו מההודעה ובחרו באפליקציה), או צלמו קבלה. המוצרים נרשמים בהיסטוריה, והרשימה לומדת מהם.",
+                "הדביקו את הקישור לקבלה הדיגיטלית מה-SMS, או בחרו את קובץ ה-PDF שלה (\"להורדת מסמך המקור\" בדף הקבלה): בקובץ יש את כל הפריטים. אפשר גם לצלם קבלה. המוצרים נרשמים בהיסטוריה, והרשימה לומדת מהם.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -118,6 +120,10 @@ fun ReceiptCard(vm: AppViewModel) {
                 TextButton(onClick = ::readLink, enabled = busy == null && link.isNotBlank()) { Text("קריאה") }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { pdf.launch("application/pdf") }, enabled = busy == null, modifier = Modifier.weight(1f)) {
+                    Icon(Icons.Default.AttachFile, null)
+                    Text("  קובץ PDF")
+                }
                 OutlinedButton(onClick = ::openCamera, enabled = busy == null, modifier = Modifier.weight(1f)) {
                     Icon(Icons.Default.PhotoCamera, null)
                     Text("  צילום")
@@ -127,8 +133,8 @@ fun ReceiptCard(vm: AppViewModel) {
                     enabled = busy == null,
                     modifier = Modifier.weight(1f),
                 ) {
-                    Icon(Icons.Default.AttachFile, null)
-                    Text("  מהגלריה")
+                    Icon(Icons.Default.PhotoCamera, null)
+                    Text("  גלריה")
                 }
             }
         }

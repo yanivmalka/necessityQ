@@ -39,6 +39,13 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="https" android:host="digi.rami-levy.co.il" />
             </intent-filter>
+            <!-- a receipt file shared to the app: its PDF, or a picture of it -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/pdf" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
             <!-- a receipt link shared to the app from a message -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />

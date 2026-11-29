@@ -412,7 +412,7 @@ async function chargeReceipt(household: FirebaseFirestore.DocumentReference): Pr
  * is neither stored nor cached; a daily limit per household.
  */
 export const readReceipt = onCall(
-  { memory: "512MiB", timeoutSeconds: 90, invoker: "public" },
+  { memory: "1GiB", timeoutSeconds: 120, invoker: "public" },
   (req) => unexpectedAsReadable("receipt", async () => {
     if (!req.auth) throw new HttpsError("unauthenticated", "sign in first");
     if (!geminiKey()) throw new HttpsError("failed-precondition", "GEMINI_API_KEY is not set");

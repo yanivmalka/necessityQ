@@ -6,6 +6,8 @@ describe("receipt reading: requests", () => {
   it("accepts a household and a Base64 picture", () => {
     expect(validateRequest({ householdId: "h1", image: "QUJD" })).toEqual({ householdId: "h1", image: "QUJD", mimeType: "image/jpeg" });
     expect(validateRequest({ householdId: "h1", image: "QUJD", mimeType: "image/png" })).toMatchObject({ mimeType: "image/png" });
+    // the receipt's own PDF, a few MB
+    expect(validateRequest({ householdId: "h1", image: "A".repeat(5_000_000), mimeType: "application/pdf" })).toMatchObject({ mimeType: "application/pdf" });
   });
 
   it("refuses what is not a receipt photo", () => {
@@ -14,7 +16,7 @@ describe("receipt reading: requests", () => {
     expect(typeof validateRequest({ householdId: "h1" })).toBe("string");
     expect(typeof validateRequest({ householdId: "h1", image: "not base64!" })).toBe("string");
     expect(typeof validateRequest({ householdId: "h1", image: "A".repeat(MAX_IMAGE_CHARS + 1) })).toBe("string");
-    expect(typeof validateRequest({ householdId: "h1", image: "QUJD", mimeType: "application/pdf" })).toBe("string");
+    expect(typeof validateRequest({ householdId: "h1", image: "QUJD", mimeType: "application/zip" })).toBe("string");
     expect(typeof validateRequest(null)).toBe("string");
   });
 });

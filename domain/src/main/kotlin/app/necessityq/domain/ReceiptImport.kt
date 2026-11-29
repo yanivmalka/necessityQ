@@ -36,8 +36,8 @@ class ReceiptReadException(message: String, cause: Throwable? = null) : Exceptio
 
 /** Port: reads a receipt (Gemini, through cloud functions). Throws [ReceiptReadException] when it cannot. */
 interface ReceiptReader {
-    /** A photo (or a screenshot) of a receipt. */
-    suspend fun read(householdId: String, jpeg: ByteArray): ReceiptReading
+    /** A receipt file: a photo or screenshot (JPEG, the default), or the receipt's own PDF (`application/pdf`). */
+    suspend fun read(householdId: String, bytes: ByteArray, mimeType: String = "image/jpeg"): ReceiptReading
 
     /** The digital receipt behind a link from an SMS ([ReceiptLinks.find]); the server downloads it. */
     suspend fun readLink(householdId: String, url: String): ReceiptReading
