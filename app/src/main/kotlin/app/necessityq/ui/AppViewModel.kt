@@ -21,6 +21,7 @@ import app.necessityq.domain.PickOrder
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.filterNotNull
 import app.necessityq.domain.LineStatus
 import app.necessityq.domain.ListSort
 import app.necessityq.domain.Member
@@ -205,7 +206,31 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
     val receiptsAvailable: Boolean get() = container.receiptReader != null
 
     /** Sends a photo of a receipt to be read; the lines come back to be confirmed ([receipt]). */
-    fun readReceipt(bitmap: android.graphics.Bitmap) {
+    fun readReceipt(bitmap: android.graphics.Bitmap) = startReceipt { reader, hid ->
+        val jpeg = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            app.necessityq.platform.ImageCodec.compress(
+                bitmap, app.necessityq.platform.ImageCodec.RECEIPT_SIDE, app.necessityq.platform.ImageCodec.RECEIPT_BYTES,
+            )
+        }
+        reader.read(hid, jpeg)
+    }
+
+    /** Has the server read the digital receipt behind a link (an SMS from the supermarket); same confirmation as a photo. */
+    fun readReceiptLink(url: String) = startReceipt { reader, hid -> reader.readLink(hid, url) }
+
+    /** A receipt link that arrived (tapped in an SMS, shared, pasted) before the household was loaded: read once it is. */
+    private val pendingReceiptLink = MutableStateFlow<String?>(null)
+    fun requestReceiptLink(url: String) { pendingReceiptLink.value = url }
+
+    init {
+        viewModelScope.launch {
+            combine(session, pendingReceiptLink) { s, url -> if (s is Session.SignedIn && s.household != null) url else null }
+                .filterNotNull()
+                .collect { url -> pendingReceiptLink.value = null; readReceiptLink(url) }
+        }
+    }
+
+    private fun startReceipt(read: suspend (app.necessityq.domain.ReceiptReader, String) -> app.necessityq.domain.ReceiptReading) {
         val reader = container.receiptReader
         val (hid, _, _) = ctx() ?: return
         if (reader == null) { _messages.tryEmit("קריאת קבלות דורשת חיבור לבית משותף"); return }
@@ -213,14 +238,7 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
         val asking = ReceiptState.Reading()
         _receipt.value = asking
         viewModelScope.launch {
-            val outcome = runCatching {
-                val jpeg = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                    app.necessityq.platform.ImageCodec.compress(
-                        bitmap, app.necessityq.platform.ImageCodec.RECEIPT_SIDE, app.necessityq.platform.ImageCodec.RECEIPT_BYTES,
-                    )
-                }
-                reader.read(hid, jpeg)
-            }
+            val outcome = runCatching { read(reader, hid) }
             if (_receipt.value !== asking) return@launch // cancelled meanwhile
             val reading = outcome.getOrNull()
             val items = reading?.let(app.necessityq.domain.ReceiptImport::items).orEmpty()
@@ -235,7 +253,7 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
                         when {
                             failure is app.necessityq.domain.ReceiptReadException -> failure.message ?: "קריאת הקבלה נכשלה"
                             failure != null -> "קריאת הקבלה נכשלה"
-                            else -> "לא זוהו מוצרים בתמונה. צלמו את הקבלה כולה, ישר ובאור טוב."
+                            else -> "לא זוהו מוצרים בקבלה. אם זו תמונה: צלמו אותה כולה, ישר ובאור טוב."
                         },
                     )
                 }

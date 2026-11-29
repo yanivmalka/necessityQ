@@ -32,9 +32,35 @@ data class ReceiptReading(
 /** Why a receipt could not be read, in words for the household ("הגעתם למכסת הקבלות להיום"). */
 class ReceiptReadException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
-/** Port: reads a photo of a receipt (Gemini, through a cloud function). Throws [ReceiptReadException] when it cannot. */
+/** Port: reads a receipt (Gemini, through cloud functions). Throws [ReceiptReadException] when it cannot. */
 interface ReceiptReader {
+    /** A photo (or a screenshot) of a receipt. */
     suspend fun read(householdId: String, jpeg: ByteArray): ReceiptReading
+
+    /** The digital receipt behind a link from an SMS ([ReceiptLinks.find]); the server downloads it. */
+    suspend fun readLink(householdId: String, url: String): ReceiptReading
+}
+
+/**
+ * Links to digital receipts that the server can read. The SMS a supermarket sends carries one
+ * (`https://digi.rami-levy.co.il/…`); it may be shared or pasted inside a longer text, so the link is found in it.
+ * The server checks the address again and fetches only these hosts.
+ */
+object ReceiptLinks {
+    /** Keep in step with ALLOWED_HOSTS in functions/src/receiptLink.ts, and the host in the manifest's intent filter. */
+    val hosts = listOf("digi.rami-levy.co.il")
+
+    private val candidate = Regex("https?://[^\\s<>\"'()]+", RegexOption.IGNORE_CASE)
+
+    /** The first receipt link in [text] (a pasted link, or a shared SMS), or null. Never a link with a login or a port. */
+    fun find(text: String?): String? {
+        if (text.isNullOrBlank()) return null
+        return candidate.findAll(text).map { it.value.trimEnd('.', ',', ';', ':', '!', '?', '"', '\u200f', '\u200e') }.firstOrNull { link ->
+            val uri = runCatching { java.net.URI(link) }.getOrNull() ?: return@firstOrNull false
+            uri.userInfo == null && (uri.port == -1 || uri.port == 443 || uri.port == 80) &&
+                uri.host?.lowercase() in hosts && !uri.path.isNullOrEmpty() && uri.path != "/"
+        }
+    }
 }
 
 /** A product from a receipt, as the household sees it before it joins the purchase history. */

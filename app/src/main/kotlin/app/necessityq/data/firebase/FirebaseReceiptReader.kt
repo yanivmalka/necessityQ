@@ -15,14 +15,23 @@ import kotlinx.coroutines.withTimeoutOrNull
  * The picture is sent once and not kept. Throws a [ReceiptReadException] whose message says why it could not.
  */
 class FirebaseReceiptReader(private val functions: FirebaseFunctions) : ReceiptReader {
-    override suspend fun read(householdId: String, jpeg: ByteArray): ReceiptReading {
-        val args = mapOf(
+    override suspend fun read(householdId: String, jpeg: ByteArray): ReceiptReading = call(
+        "readReceipt",
+        mapOf(
             "householdId" to householdId,
             "image" to Base64.encodeToString(jpeg, Base64.NO_WRAP),
             "mimeType" to "image/jpeg",
-        )
+        ),
+    )
+
+    override suspend fun readLink(householdId: String, url: String): ReceiptReading = call(
+        "readReceiptLink",
+        mapOf("householdId" to householdId, "url" to url),
+    )
+
+    private suspend fun call(function: String, args: Map<String, Any>): ReceiptReading {
         val reply = try {
-            withTimeoutOrNull(TIMEOUT_MS) { functions.getHttpsCallable("readReceipt").call(args).await() }
+            withTimeoutOrNull(TIMEOUT_MS) { functions.getHttpsCallable(function).call(args).await() }
         } catch (e: FirebaseFunctionsException) {
             throw ReceiptReadException(
                 when (e.code) {
@@ -30,6 +39,9 @@ class FirebaseReceiptReader(private val functions: FirebaseFunctions) : ReceiptR
                     FirebaseFunctionsException.Code.UNAUTHENTICATED -> "צריך להיכנס לחשבון כדי לקרוא קבלה."
                     FirebaseFunctionsException.Code.PERMISSION_DENIED -> "הקבלה נקראת רק בתוך בית משותף."
                     FirebaseFunctionsException.Code.DEADLINE_EXCEEDED -> "הקריאה לקחה יותר מדי זמן. נסו שוב."
+                    // the server says why a link could not be read (expired, empty page, not a supported provider)
+                    FirebaseFunctionsException.Code.FAILED_PRECONDITION, FirebaseFunctionsException.Code.INVALID_ARGUMENT ->
+                        e.message?.takeIf { it.any { c -> c in '\u0590'..'\u05FF' } } ?: "לא ניתן לקרוא את הקישור הזה."
                     FirebaseFunctionsException.Code.UNAVAILABLE -> "קריאת הקבלה לא זמינה כרגע (אין חיבור או שהשירות עמוס). נסו שוב בעוד רגע."
                     else -> "קריאת הקבלה נכשלה" + (e.message?.let { ": $it" } ?: "")
                 },
@@ -62,7 +74,7 @@ class FirebaseReceiptReader(private val functions: FirebaseFunctions) : ReceiptR
     }
 
     private companion object {
-        /** The server waits up to 90 seconds (retries when the model is busy); longer than this, the user tries again. */
-        const val TIMEOUT_MS = 80_000L
+        /** The server waits up to 120 seconds (retries when the model is busy); longer than this, the user tries again. */
+        const val TIMEOUT_MS = 100_000L
     }
 }

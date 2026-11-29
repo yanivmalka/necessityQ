@@ -21,6 +21,29 @@ class ReceiptImportTest {
     private fun reading(vararg lines: ReceiptLine, date: String? = "2026-11-27", total: Double? = 100.0) =
         ReceiptReading("רמי לוי", date, total, lines.toList())
 
+    @Test fun `a receipt link is found in a pasted link or a shared message`() {
+        val link = "https://digi.rami-levy.co.il/VIXfsKABpGmiVYbEOHf7"
+        assertEquals(link, ReceiptLinks.find(link))
+        assertEquals(link, ReceiptLinks.find("  $link  "))
+        assertEquals(link, ReceiptLinks.find("תודה שקנית ברמי לוי! הקבלה הדיגיטלית שלך: $link."))
+        assertEquals(link, ReceiptLinks.find("הקבלה ($link) מחכה לך"))
+        assertEquals(link, ReceiptLinks.find("קודם https://example.com/x ואז $link"))
+        assertEquals("http://digi.rami-levy.co.il/abc", ReceiptLinks.find("http://digi.rami-levy.co.il/abc"))
+    }
+
+    @Test fun `other addresses are not receipt links`() {
+        for (bad in listOf(
+            null, "", "חלב ולחם",
+            "https://example.com/x",
+            "https://digi.rami-levy.co.il.evil.com/abc",
+            "https://digi.rami-levy.co.il@evil.com/abc",
+            "https://user:pw@digi.rami-levy.co.il/abc",
+            "https://digi.rami-levy.co.il:8443/abc",
+            "https://digi.rami-levy.co.il/", // the site itself, not a receipt
+            "https://www.rami-levy.co.il/he/shop",
+        )) assertNull(bad, ReceiptLinks.find(bad))
+    }
+
     @Test fun `product lines become items, discounts bags and totals do not`() {
         val items = ReceiptImport.items(
             reading(

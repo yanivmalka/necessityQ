@@ -84,12 +84,36 @@ class MainActivity : ComponentActivity() {
         }
         openChatFrom(intent)
         joinFrom(intent)
+        receiptLinkFrom(intent)
     }
 
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         openChatFrom(intent)
         joinFrom(intent)
+        receiptLinkFrom(intent)
+    }
+
+    /**
+     * A digital-receipt link tapped in an SMS ("open with") or a text shared to the app: the receipt behind it is read,
+     * and its products come up to confirm. A shared text with no receipt link says so.
+     */
+    private fun receiptLinkFrom(intent: android.content.Intent?) {
+        val i = intent ?: return
+        val isView = i.action == android.content.Intent.ACTION_VIEW
+        val text = when (i.action) {
+            android.content.Intent.ACTION_VIEW -> i.dataString
+            android.content.Intent.ACTION_SEND -> i.getStringExtra(android.content.Intent.EXTRA_TEXT)
+            else -> return
+        }
+        val link = app.necessityq.domain.ReceiptLinks.find(text)
+        if (link == null) {
+            // a view of some other address is not ours to answer; a shared text that is not a receipt link is
+            if (!isView) { i.removeExtra(android.content.Intent.EXTRA_TEXT); vm.showMessage("לא נמצא קישור לקבלה בטקסט ששותף") }
+            return
+        }
+        if (isView) i.data = null else i.removeExtra(android.content.Intent.EXTRA_TEXT)
+        vm.requestReceiptLink(link)
     }
 
     /** A join link (necessityq://join?invite=…) offers to join that household, in one tap; the link works once. */
