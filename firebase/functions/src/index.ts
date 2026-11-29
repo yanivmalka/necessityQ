@@ -30,6 +30,7 @@ import { downloadTzameret, snapshotStats } from "./nutrition";
 import { DAILY_LIMIT, DEFAULT_MODEL, cacheKey, dayKey, readWithGemini, validateRequest } from "./interpret";
 import { baselineCacheKey, estimateWithGemini, validateBaselineRequest } from "./baseline";
 import { withBusyRetry } from "./gemini";
+import { RECEIPT_DAILY_LIMIT, readReceiptWithGemini, validateRequest as validateReceiptRequest } from "./receipt";
 import { STARTER_DAILY_LIMIT, starterCacheKey, starterWithGemini, validateStarterRequest } from "./starter";
 
 // Israeli region: several retailer portals refuse requests from abroad.
@@ -375,6 +376,46 @@ export const interpretItems = onCall(
     await cached.set({ text, people: people ?? null, items, model, at: FieldValue.serverTimestamp() });
     logger.info("interpret", { householdId, items: items.length });
     return { items, cached: false };
+  },
+);
+
+/**
+ * קורא קבלות: reads a photo of a receipt (see receipt.ts) into its lines. Members of the household only; the picture
+ * is neither stored nor cached; a daily limit per household.
+ */
+export const readReceipt = onCall(
+  { memory: "512MiB", timeoutSeconds: 90, invoker: "public" },
+  async (req) => {
+    if (!req.auth) throw new HttpsError("unauthenticated", "sign in first");
+    if (!geminiKey()) throw new HttpsError("failed-precondition", "GEMINI_API_KEY is not set");
+    const request = validateReceiptRequest(req.data);
+    if (typeof request === "string") throw new HttpsError("invalid-argument", request);
+    const { householdId, image, mimeType } = request;
+    const household = db.doc(`households/${householdId}`);
+    const members = ((await household.get()).get("members") as string[] | undefined) ?? [];
+    if (!members.includes(req.auth.uid)) throw new HttpsError("permission-denied", "not a member");
+
+    const usage = household.collection("usage").doc(`receipt-${dayKey(new Date())}`);
+    const allowed = await db.runTransaction(async (tx) => {
+      const count = ((await tx.get(usage)).get("count") as number | undefined) ?? 0;
+      if (count >= RECEIPT_DAILY_LIMIT) return false;
+      tx.set(usage, { count: count + 1 }, { merge: true });
+      return true;
+    });
+    if (!allowed) throw new HttpsError("resource-exhausted", "daily limit reached");
+
+    const ai = gemini();
+    let model = geminiModel();
+    let receipt;
+    try {
+      ({ result: receipt, model } = await withBusyRetry(model, (m) => readReceiptWithGemini(ai, m, image, mimeType)));
+    } catch (e) {
+      logger.error("receipt failed", { householdId, error: e instanceof Error ? e.message : String(e) });
+      throw new HttpsError("unavailable", "could not read the receipt right now");
+    }
+    if (!receipt) throw new HttpsError("unavailable", "could not read the receipt");
+    logger.info("receipt", { householdId, lines: receipt.lines.length, model });
+    return receipt;
   },
 );
 

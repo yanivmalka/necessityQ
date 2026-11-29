@@ -269,6 +269,7 @@ fun HistoryScreen(vm: AppViewModel, modifier: Modifier = Modifier) {
                     )
                 }
             }
+            item(key = "receipt") { ReceiptCard(vm) }
             snapshot?.accuracy?.takeIf { it.total > 0 }?.let { acc ->
                 item(key = "accuracy") {
                     Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {

@@ -23,8 +23,12 @@ object ImageCodec {
     private const val MAX_SIDE = 1600
     const val MAX_BYTES = 700_000
 
-    fun compress(bitmap: Bitmap): ByteArray {
-        val scale = MAX_SIDE.toFloat() / max(bitmap.width, bitmap.height)
+    /** A long, narrow receipt needs more pixels than a chat picture to stay legible (the server takes up to ~1.5 MB). */
+    const val RECEIPT_SIDE = 2400
+    const val RECEIPT_BYTES = 1_200_000
+
+    fun compress(bitmap: Bitmap, maxSide: Int = MAX_SIDE, maxBytes: Int = MAX_BYTES): ByteArray {
+        val scale = maxSide.toFloat() / max(bitmap.width, bitmap.height)
         val scaled = if (scale < 1f) {
             Bitmap.createScaledBitmap(bitmap, (bitmap.width * scale).roundToInt(), (bitmap.height * scale).roundToInt(), true)
         } else bitmap
@@ -33,7 +37,7 @@ object ImageCodec {
             val out = ByteArrayOutputStream()
             scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
             val bytes = out.toByteArray()
-            if (bytes.size <= MAX_BYTES || quality <= 30) return bytes
+            if (bytes.size <= maxBytes || quality <= 30) return bytes
             quality -= 10
         }
     }
@@ -42,11 +46,11 @@ object ImageCodec {
      * Reads a picked or photographed image, sampling large photos down while decoding to save memory,
      * and turning it upright (camera photos are usually stored sideways with a rotation tag).
      */
-    fun fromUri(context: Context, uri: Uri): Bitmap? = runCatching {
+    fun fromUri(context: Context, uri: Uri, maxSide: Int = MAX_SIDE): Bitmap? = runCatching {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
         var sample = 1
-        while (max(bounds.outWidth, bounds.outHeight) / (sample * 2) >= MAX_SIDE) sample *= 2
+        while (max(bounds.outWidth, bounds.outHeight) / (sample * 2) >= maxSide) sample *= 2
         val options = BitmapFactory.Options().apply { inSampleSize = sample }
         val bitmap = context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
             ?: return null

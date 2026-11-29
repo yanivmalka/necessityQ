@@ -191,6 +191,71 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
         launchSafe { container.service.addFromText(hid, uid, text, lines)?.let { _added.tryEmit(it.item.id) } }
     }
 
+    /** A receipt photo being read by the model, or its reading waiting for the household to confirm. */
+    sealed interface ReceiptState {
+        /** A new instance per photo, so a result that arrives after cancelling is told apart from the next photo's. */
+        class Reading : ReceiptState
+        data class Result(val reading: app.necessityq.domain.ReceiptReading, val items: List<app.necessityq.domain.ReceiptItem>) : ReceiptState
+    }
+
+    private val _receipt = MutableStateFlow<ReceiptState?>(null)
+    val receipt: StateFlow<ReceiptState?> = _receipt
+
+    /** False in single-device mode: a receipt is read in the cloud. */
+    val receiptsAvailable: Boolean get() = container.receiptReader != null
+
+    /** Sends a photo of a receipt to be read; the lines come back to be confirmed ([receipt]). */
+    fun readReceipt(bitmap: android.graphics.Bitmap) {
+        val reader = container.receiptReader
+        val (hid, _, _) = ctx() ?: return
+        if (reader == null) { _messages.tryEmit("קריאת קבלות דורשת חיבור לבית משותף"); return }
+        if (_receipt.value != null) return
+        val asking = ReceiptState.Reading()
+        _receipt.value = asking
+        viewModelScope.launch {
+            val outcome = runCatching {
+                val jpeg = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                    app.necessityq.platform.ImageCodec.compress(
+                        bitmap, app.necessityq.platform.ImageCodec.RECEIPT_SIDE, app.necessityq.platform.ImageCodec.RECEIPT_BYTES,
+                    )
+                }
+                reader.read(hid, jpeg)
+            }
+            if (_receipt.value !== asking) return@launch // cancelled meanwhile
+            val reading = outcome.getOrNull()
+            val items = reading?.let(app.necessityq.domain.ReceiptImport::items).orEmpty()
+            when {
+                reading != null && items.isNotEmpty() -> _receipt.value = ReceiptState.Result(reading, items)
+                else -> {
+                    _receipt.value = null
+                    val failure = outcome.exceptionOrNull()
+                    // a failure to ask is told as it is; a crash is not hidden
+                    if (failure != null && failure !is app.necessityq.domain.ReceiptReadException) app.necessityq.platform.CrashReport.record(failure)
+                    _messages.tryEmit(
+                        when {
+                            failure is app.necessityq.domain.ReceiptReadException -> failure.message ?: "קריאת הקבלה נכשלה"
+                            failure != null -> "קריאת הקבלה נכשלה"
+                            else -> "לא זוהו מוצרים בתמונה. צלמו את הקבלה כולה, ישר ובאור טוב."
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    /** Records the products the household kept from the receipt as purchases on the receipt's day. */
+    fun confirmReceipt(result: ReceiptState.Result, kept: List<app.necessityq.domain.ReceiptItem>) {
+        _receipt.value = null
+        val (hid, uid, _) = ctx() ?: return
+        launchSafe {
+            val n = container.service.importReceipt(hid, uid, result.reading, kept)
+            _messages.tryEmit(if (n == 1) "נרשם מוצר אחד מהקבלה" else "נרשמו $n מוצרים מהקבלה, והרשימה לומדת מהם")
+        }
+    }
+
+    /** Stops waiting for the receipt's reading, or drops it. */
+    fun closeReceipt() { _receipt.value = null }
+
     /** Stops waiting for a reading, or drops it; the text goes back to the box to edit. */
     fun cancelReading() {
         val text = _reading.value?.text ?: return
