@@ -31,6 +31,20 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="necessityq" android:host="join" />
             </intent-filter>
+            <!-- the link of a digital receipt from the supermarket's SMS: "open with" offers the app (the host is
+                 ReceiptLinks.hosts; no autoVerify, since the domain is not ours) -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="digi.rami-levy.co.il" />
+            </intent-filter>
+            <!-- a receipt link shared to the app from a message -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
         </activity>
 
         <!-- The launcher entries, one per app icon the user can choose (AppIcons): exactly one is enabled at a time.

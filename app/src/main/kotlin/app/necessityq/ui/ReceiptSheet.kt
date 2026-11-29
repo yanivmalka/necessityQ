@@ -25,6 +25,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -43,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.necessityq.domain.Quantity
 import app.necessityq.domain.ReceiptItem
+import app.necessityq.domain.ReceiptLinks
 import app.necessityq.platform.ImageCodec
 import app.necessityq.ui.icons.Icons
 import kotlinx.coroutines.Dispatchers
@@ -50,9 +52,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * "קריאת קבלה" (in the history): a photo of a receipt, or a screenshot of the digital receipt that arrives by SMS,
- * is read by the model into its products, which are recorded as purchases once the household confirms. Hidden in
- * single-device mode (the reading is done in the cloud).
+ * "קריאת קבלה" (in the history): the link of the digital receipt that arrives by SMS (pasted here, or opened or shared
+ * to the app), or a photo or screenshot of a receipt, is read by the model into its products, which are recorded as
+ * purchases once the household confirms. Hidden in single-device mode (the reading is done in the cloud).
  */
 @Composable
 fun ReceiptCard(vm: AppViewModel) {
@@ -96,10 +98,25 @@ fun ReceiptCard(vm: AppViewModel) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("קריאת קבלה", fontWeight = FontWeight.SemiBold)
             Text(
-                "צלמו קבלה, או בחרו צילום מסך של הקבלה הדיגיטלית שהגיעה ב-SMS. המוצרים נרשמים בהיסטוריה, והרשימה לומדת מהם.",
+                "הדביקו את הקישור לקבלה הדיגיטלית מה-SMS (או פתחו אותו מההודעה ובחרו באפליקציה), או צלמו קבלה. המוצרים נרשמים בהיסטוריה, והרשימה לומדת מהם.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            var link by rememberSaveable { mutableStateOf("") }
+            fun readLink() {
+                val found = ReceiptLinks.find(link)
+                if (found == null) vm.reportError("לא נמצא קישור לקבלה. נתמכים כרגע קישורים של רמי לוי (digi.rami-levy.co.il).")
+                else { link = ""; vm.readReceiptLink(found) }
+            }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = link, onValueChange = { link = it },
+                    label = { Text("קישור לקבלה") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = ::readLink, enabled = busy == null && link.isNotBlank()) { Text("קריאה") }
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = ::openCamera, enabled = busy == null, modifier = Modifier.weight(1f)) {
                     Icon(Icons.Default.PhotoCamera, null)

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { GoogleGenAI } from "@google/genai";
-import { MAX_IMAGE_CHARS, normalizeDate, parseReceipt, readReceiptWithGemini, validateRequest } from "../src/receipt";
+import { MAX_IMAGE_CHARS, normalizeDate, parseReceipt, readReceiptFrom, readReceiptWithGemini, validateRequest } from "../src/receipt";
 
 describe("receipt reading: requests", () => {
   it("accepts a household and a Base64 picture", () => {
@@ -87,5 +87,21 @@ describe("receipt reading: Gemini call", () => {
     expect(seen.contents[0].parts[0]).toEqual({ inlineData: { mimeType: "image/jpeg", data: "QUJD" } });
     expect(seen.config.responseMimeType).toBe("application/json");
     expect(seen.config.temperature).toBe(0);
+  });
+
+  it("gives the text of a receipt page as text, fenced as data", async () => {
+    let seen: any;
+    const ai = {
+      models: {
+        generateContent: async (args: unknown) => {
+          seen = args;
+          return { text: JSON.stringify({ store: "רמי לוי", date: "2026-11-27", total: 8.9, lines: [{ rawName: "לחם", name: "לחם", variant: "", amount: 1, unit: "piece", lineTotal: 8.9, category: "BAKERY" }] }) };
+        },
+      },
+    } as unknown as GoogleGenAI;
+    const r = await readReceiptFrom(ai, "m", { kind: "text", text: "לחם | 1 | 8.90" });
+    expect(r!.store).toBe("רמי לוי");
+    expect(seen.contents[0].parts[0].text).toBe("The receipt page, as text:\n<receipt>לחם | 1 | 8.90</receipt>");
+    expect(seen.contents[0].parts[0].inlineData).toBeUndefined();
   });
 });

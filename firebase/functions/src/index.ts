@@ -30,7 +30,8 @@ import { downloadTzameret, snapshotStats } from "./nutrition";
 import { DAILY_LIMIT, DEFAULT_MODEL, cacheKey, dayKey, readWithGemini, validateRequest } from "./interpret";
 import { baselineCacheKey, estimateWithGemini, validateBaselineRequest } from "./baseline";
 import { withBusyRetry } from "./gemini";
-import { RECEIPT_DAILY_LIMIT, readReceiptWithGemini, validateRequest as validateReceiptRequest } from "./receipt";
+import { RECEIPT_DAILY_LIMIT, readReceiptFrom, readReceiptWithGemini, validateRequest as validateReceiptRequest } from "./receipt";
+import { fetchReceiptLink, validateLinkRequest } from "./receiptLink";
 import { STARTER_DAILY_LIMIT, starterCacheKey, starterWithGemini, validateStarterRequest } from "./starter";
 
 // Israeli region: several retailer portals refuse requests from abroad.
@@ -379,6 +380,18 @@ export const interpretItems = onCall(
   },
 );
 
+/** One of the household's receipt readings of the day (a photo and a link count alike); refuses past the limit. */
+async function chargeReceipt(household: FirebaseFirestore.DocumentReference): Promise<void> {
+  const usage = household.collection("usage").doc(`receipt-${dayKey(new Date())}`);
+  const allowed = await db.runTransaction(async (tx) => {
+    const count = ((await tx.get(usage)).get("count") as number | undefined) ?? 0;
+    if (count >= RECEIPT_DAILY_LIMIT) return false;
+    tx.set(usage, { count: count + 1 }, { merge: true });
+    return true;
+  });
+  if (!allowed) throw new HttpsError("resource-exhausted", "daily limit reached");
+}
+
 /**
  * קורא קבלות: reads a photo of a receipt (see receipt.ts) into its lines. Members of the household only; the picture
  * is neither stored nor cached; a daily limit per household.
@@ -395,14 +408,7 @@ export const readReceipt = onCall(
     const members = ((await household.get()).get("members") as string[] | undefined) ?? [];
     if (!members.includes(req.auth.uid)) throw new HttpsError("permission-denied", "not a member");
 
-    const usage = household.collection("usage").doc(`receipt-${dayKey(new Date())}`);
-    const allowed = await db.runTransaction(async (tx) => {
-      const count = ((await tx.get(usage)).get("count") as number | undefined) ?? 0;
-      if (count >= RECEIPT_DAILY_LIMIT) return false;
-      tx.set(usage, { count: count + 1 }, { merge: true });
-      return true;
-    });
-    if (!allowed) throw new HttpsError("resource-exhausted", "daily limit reached");
+    await chargeReceipt(household);
 
     const ai = gemini();
     let model = geminiModel();
@@ -415,6 +421,52 @@ export const readReceipt = onCall(
     }
     if (!receipt) throw new HttpsError("unavailable", "could not read the receipt");
     logger.info("receipt", { householdId, lines: receipt.lines.length, model });
+    return receipt;
+  },
+);
+
+/**
+ * קישור לקבלה: reads the digital receipt behind a link from SMS (see receiptLink.ts). Only addresses of the
+ * supported providers are fetched. Members of the household only; the same daily limit as photos.
+ */
+export const readReceiptLink = onCall(
+  { memory: "512MiB", timeoutSeconds: 120, invoker: "public" },
+  async (req) => {
+    if (!req.auth) throw new HttpsError("unauthenticated", "sign in first");
+    if (!geminiKey()) throw new HttpsError("failed-precondition", "GEMINI_API_KEY is not set");
+    const request = validateLinkRequest(req.data);
+    if (typeof request === "string") throw new HttpsError("invalid-argument", request);
+    const { householdId, url } = request;
+    const household = db.doc(`households/${householdId}`);
+    const members = ((await household.get()).get("members") as string[] | undefined) ?? [];
+    if (!members.includes(req.auth.uid)) throw new HttpsError("permission-denied", "not a member");
+
+    // the limit counts only links that reach the model: a page that cannot be fetched or has nothing to read is free
+    const content = await fetchReceiptLink(url);
+    if (typeof content === "string") {
+      logger.warn("receipt link not read", { householdId, host: url.hostname, reason: content });
+      const messages: Record<string, string> = {
+        "not-found": "הקישור לא נמצא (ייתכן שהקבלה פגה)",
+        "too-large": "הקובץ שבקישור גדול מדי",
+        unsupported: "סוג הקובץ שבקישור לא נתמך",
+        "empty-page": "הדף בקישור נבנה בדפדפן ואי אפשר לקרוא אותו מהשרת. צלמו מסך של הקבלה במקום.",
+        unreachable: "לא הצלחתי לפתוח את הקישור",
+      };
+      throw new HttpsError("failed-precondition", messages[content] ?? "לא הצלחתי לקרוא את הקישור", { reason: content });
+    }
+    await chargeReceipt(household);
+
+    const ai = gemini();
+    let model = geminiModel();
+    let receipt;
+    try {
+      ({ result: receipt, model } = await withBusyRetry(model, (m) => readReceiptFrom(ai, m, content)));
+    } catch (e) {
+      logger.error("receipt link failed", { householdId, error: e instanceof Error ? e.message : String(e) });
+      throw new HttpsError("unavailable", "could not read the receipt right now");
+    }
+    if (!receipt) throw new HttpsError("unavailable", "could not read the receipt");
+    logger.info("receipt link", { householdId, kind: content.kind, lines: receipt.lines.length, model });
     return receipt;
   },
 );
