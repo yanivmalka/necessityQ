@@ -1397,6 +1397,21 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
             pricesChecked.update { it + branchId }
             pricesTried.update { it + branchId }
             pricesLoading.update { it - branchId }
+            checkPriceDrops()
+        }
+    }
+
+    /** A product the household chose for an item on the list got cheaper at a followed branch: a notification, once per drop. */
+    private fun checkPriceDrops() {
+        runCatching {
+            val open = snapshot.value?.lines.orEmpty().filter { it.status == app.necessityq.domain.LineStatus.NEEDED }
+            val names = open.associate { it.itemId to it.name }
+            val chosen = preferredProducts.value.filterKeys { it in names }
+            if (chosen.isEmpty()) return
+            val drops = app.necessityq.domain.PriceDropAlerts.find(
+                chosen, names, selectedPriceBranches.value, branchPrices.value, java.time.LocalDate.now().toString(),
+            )
+            drops.forEach { app.necessityq.platform.PriceAlerter.alert(container.appContext, it.key, it.title, it.text) }
         }
     }
 

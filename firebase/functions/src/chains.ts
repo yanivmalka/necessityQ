@@ -28,6 +28,12 @@ export const CHAINS: Chain[] = [
   { key: "stopmarket", name: "סטופ מרקט", chainIds: ["7290639000004"], platform: "cerberus", user: "Stop_Market" },
   { key: "freshmarket", name: "פרשמרקט", chainIds: ["7290876100000"], platform: "cerberus", user: "freshmarket" },
   { key: "carrefour", name: "קרפור / יינות ביתן", chainIds: ["7290055700007"], platform: "publishprice", site: "carrefour" },
+  // added in 0.7 from the OpenIsraeliSupermarkets list; not verified against the live servers (no access from the cloud
+  // session), and not in DEFAULT_CHAINS: enable one in config/prices once a refresh of its branches has worked
+  { key: "hazihinam", name: "חצי חינם", chainIds: ["7290700100008"], platform: "cerberus", user: "HaziHinam" },
+  { key: "politzer", name: "פוליצר", chainIds: ["7291059100008"], platform: "cerberus", user: "politzer" },
+  { key: "doralon", name: "דור אלון", chainIds: ["7290492000005"], platform: "cerberus", user: "doralon" },
+  { key: "salachdabach", name: "סאלח דבאח", chainIds: ["7290526500006"], platform: "cerberus", user: "SalachD", password: "12345" },
   { key: "victory", name: "ויקטורי", chainIds: ["7290696200003", "7290058103393"], platform: "laibcatalog" },
   { key: "mahsaneihashuk", name: "מחסני השוק", chainIds: ["7290661400001", "7290633800006"], platform: "laibcatalog" },
 ];

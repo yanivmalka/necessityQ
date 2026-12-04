@@ -305,6 +305,18 @@ private fun PlanDetails(p: TripPlan, all: List<PriceBranch>) {
             chosen = o == p.chosen,
         )
     }
+    // branches missing some of the list's prices: the whole list, the missing ones estimated by the other branches' middle
+    if (p.baskets.any { it.missing > 0 }) {
+        Text("כל הרשימה, גם פריטים בלי מחיר בסופר", style = MaterialTheme.typography.labelLarge)
+        p.baskets.forEach { b ->
+            PlanRow(
+                branchName(b.branchId, all) + if (b.branchId == p.homeBranchId) " (הרגיל)" else "",
+                (if (b.complete) "" else "~") + shekels(b.estimatedTotal),
+                if (b.complete) "" else "חסרים ${b.missing} מחירים, מוערכים",
+                chosen = false,
+            )
+        }
+    }
     val note = buildList {
         add("ההשוואה על ${p.compared} מתוך ${p.open} פריטים שיש להם מחיר בכל הסניפים, כולל מבצעים (בלי מבצעים \"עד גמר המלאי\", שאי אפשר לסמוך עליהם).")
         if (p.notCompared.isNotEmpty()) add("לא הושוו: ${p.notCompared.take(6).joinToString(", ")}${if (p.notCompared.size > 6) "…" else ""}.")

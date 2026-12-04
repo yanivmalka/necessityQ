@@ -484,7 +484,9 @@ private fun statusLine(s: BranchPriceStatus?): String = when {
     s.updatedAtMillis == null && s.error != null -> "הטעינה נכשלה: ${s.error}"
     s.updatedAtMillis == null -> "המחירים ממתינים לטעינה הראשונה"
     else -> "עודכן ${timeFormat.format(Instant.ofEpochMilli(s.updatedAtMillis ?: 0L))} · ${s.items} מוצרים" +
-        if (s.error != null) " (הטעינה האחרונה נכשלה)" else ""
+        (if (s.error != null) " (הטעינה האחרונה נכשלה)" else "") +
+        // data a few days old means the daily refresh is not working: say so
+        (if (app.necessityq.domain.PriceFreshness.isStale(s.updatedAtMillis, System.currentTimeMillis())) " · " + app.necessityq.domain.PriceFreshness.label(s.updatedAtMillis, System.currentTimeMillis()) else "")
 }
 
 private fun trim(v: Double): String = if (v == Math.floor(v)) v.toLong().toString() else v.toString()
