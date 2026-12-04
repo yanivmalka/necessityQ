@@ -44,6 +44,12 @@ android {
         versionCode = ciVersionCode ?: 1
         versionName = "$versionLine.${if (ciVersionCode != null) maxOf(ciVersionCode - versionBase, 0) else 0}"
         buildConfigField("boolean", "FIREBASE_CONFIGURED", firebaseConfigured.toString())
+        // AdMob: Google's public sample IDs until the real ones are set (CI: ADMOB_APP_ID, ADMOB_BANNER_UNIT_ID), so a build
+        // always shows test ads and never counts a real impression or click by mistake.
+        val admobAppId = System.getenv("ADMOB_APP_ID")?.takeIf { it.isNotBlank() } ?: "ca-app-pub-3940256099942544~3347511713"
+        val admobBanner = System.getenv("ADMOB_BANNER_UNIT_ID")?.takeIf { it.isNotBlank() } ?: "ca-app-pub-3940256099942544/9214589741"
+        manifestPlaceholders["admobAppId"] = admobAppId
+        buildConfigField("String", "ADMOB_BANNER_UNIT_ID", "\"$admobBanner\"")
     }
 
     signingConfigs {
@@ -119,6 +125,7 @@ dependencies {
     implementation(libs.googleid)
     implementation(libs.reorderable)
     implementation(libs.play.services.code.scanner)
+    implementation(libs.play.services.ads)
 
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.coroutines.play.services)

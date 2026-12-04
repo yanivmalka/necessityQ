@@ -396,6 +396,8 @@ private fun Root(vm: AppViewModel) {
             ) {
                 Scaffold(
                     snackbarHost = { SystemMessagesHost(systemMessages) },
+                    // the ad banner, at the top of every screen except while shopping (a focused mode, no stray taps)
+                    topBar = { if (!shoppingOnList) AdBanner() },
                     bottomBar = {
                         // shopping is a focused mode: the list takes the whole screen and has its own way back
                         if (!shoppingOnList) {
