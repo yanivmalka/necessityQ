@@ -164,6 +164,49 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
+    /**
+     * The voice assistant: [sentence] as the phone's speech recognition heard it, run as a command on the list
+     * ([app.necessityq.domain.VoiceCommands]). The answer is a short message; what changed can be undone as usual.
+     */
+    fun voiceCommand(sentence: String) {
+        val (hid, uid, lines) = ctx() ?: return
+        val command = app.necessityq.domain.VoiceCommands.parse(sentence)
+        if (command == null) {
+            _messages.tryEmit("לא הבנתי, אפשר לנסות שוב")
+            return
+        }
+        fun notFound(names: List<String>) = _messages.tryEmit("לא נמצא ברשימה: ${app.necessityq.domain.HebrewText.nameList(names)}")
+        when (command) {
+            is app.necessityq.domain.VoiceCommand.Add -> launchSafe {
+                val added = command.entries.mapNotNull { container.service.addFromText(hid, uid, it, snapshot.value?.lines.orEmpty()) }
+                added.lastOrNull()?.let { _added.tryEmit(it.item.id) }
+                _messages.tryEmit(
+                    if (added.isEmpty()) "לא הבנתי, אפשר לנסות שוב"
+                    else "נוסף: ${app.necessityq.domain.HebrewText.nameList(added.map { it.item.displayName })}",
+                )
+            }
+            is app.necessityq.domain.VoiceCommand.Bought -> {
+                val r = app.necessityq.domain.VoiceCommands.resolve(command.names, lines.filter { it.status == app.necessityq.domain.LineStatus.NEEDED })
+                r.lines.forEach { checkOff(it) }
+                if (r.notFound.isNotEmpty()) notFound(r.notFound)
+            }
+            is app.necessityq.domain.VoiceCommand.Remove -> {
+                val r = app.necessityq.domain.VoiceCommands.resolve(command.names, lines.filter { it.status != app.necessityq.domain.LineStatus.REMOVED })
+                r.lines.forEach { delete(it) }
+                if (r.notFound.isNotEmpty()) notFound(r.notFound)
+            }
+            is app.necessityq.domain.VoiceCommand.Missing -> {
+                val r = app.necessityq.domain.VoiceCommands.resolve(command.names, lines.filter { it.status == app.necessityq.domain.LineStatus.NEEDED })
+                r.lines.forEach { setMissing(it, true) }
+                // not on the list yet: it is added, and said so
+                if (r.notFound.isNotEmpty()) launchSafe {
+                    r.notFound.forEach { container.service.addFromText(hid, uid, it, snapshot.value?.lines.orEmpty()) }
+                    _messages.tryEmit("נוסף: ${app.necessityq.domain.HebrewText.nameList(r.notFound)}")
+                }
+            }
+        }
+    }
+
     /** Quick-add text being read by the model, or its reading waiting for the household to confirm. */
     sealed interface QuickReading {
         val text: String
