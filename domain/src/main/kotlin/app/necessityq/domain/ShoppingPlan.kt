@@ -63,6 +63,8 @@ data class TripPlan(
     val open: Int,
     /** open lines with no price at some branch: not in the totals */
     val notCompared: List<String>,
+    /** the whole list at each branch, a missing price estimated (see [BasketComparison]), cheapest first */
+    val baskets: List<BranchBasket> = emptyList(),
 ) {
     val saving: Double get() = home.total - chosen.total
     val biggestSaving: Double get() = home.total - biggest.total
@@ -217,6 +219,7 @@ object ShoppingPlanner {
             compared = common.size,
             open = open.size,
             notCompared = open.filter { l -> common.none { it.id == l.id } }.map { it.displayName },
+            baskets = BasketComparison.byBranch(open.map { it.id }, quotes),
         )
     }
 
