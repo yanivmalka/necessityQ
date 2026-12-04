@@ -1256,7 +1256,11 @@ private fun tileInfo(line: ListLine, stats: ItemStats?, names: Map<String, Strin
         if (TileElement.NOTE in tile) line.note else null,
         if (TileElement.LAST_BOUGHT in tile) daysAgo(stats, today) else null,
         if (TileElement.FREQUENCY in tile) cadence(stats) else null,
-        if (TileElement.ADDED_BY in tile) names[line.addedBy]?.let { (if (line.isAuto) "נוצר אוטומטית עבור " else "הוסיף/ה: ") + it } else null,
+        // a product the catalogue does not know (group "אחר") says where it came from, so it is not a mystery on the list
+        if (line.category == Category.OTHER && !line.isAuto && line.recipe == null) "לא זוהה בקטלוג" else null,
+        if (TileElement.ADDED_BY in tile || (line.category == Category.OTHER && !line.isAuto)) {
+            names[line.addedBy]?.let { (if (line.isAuto) "נוצר אוטומטית עבור " else "הוסיף/ה: ") + it }
+        } else null,
     ).joinToString(" · ")
 
 private fun recommendationInfo(s: Suggestion, stats: ItemStats?, favorites: Set<String>, display: DisplayOptions, today: LocalDate): String =
@@ -1547,17 +1551,20 @@ private fun ProductTile(
                                 Spacer(Modifier.width(10.dp))
                             }
                             Column(Modifier.weight(1f)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                // the name keeps its own line(s); the amount sits beside it only when it fits, otherwise it drops
+                                // below, so a word is never broken into letters and a long amount is never squeezed
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                                ) {
                                     Text(
                                         line.displayName,
                                         style = if (bought) ProductNameStyle.copy(textDecoration = androidx.compose.ui.text.style.TextDecoration.LineThrough) else ProductNameStyle,
                                         color = if (bought) MaterialTheme.colorScheme.onSurfaceVariant else Color.Unspecified,
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false),
                                     )
                                     if (showQuantityText) {
-                                        Spacer(Modifier.width(8.dp))
                                         Text(
                                             app.necessityq.domain.describeAmount(line.name, line.variant, line.quantity!!, pack) + (weight?.let { "  " + app.necessityq.domain.PieceWeights.label(it) } ?: ""),
                                             fontWeight = FontWeight.SemiBold,
