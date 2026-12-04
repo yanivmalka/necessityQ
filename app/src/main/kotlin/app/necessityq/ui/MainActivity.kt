@@ -86,6 +86,7 @@ class MainActivity : ComponentActivity() {
         openChatFrom(intent)
         joinFrom(intent)
         receiptLinkFrom(intent)
+        receiptFileFrom(intent)
     }
 
     override fun onNewIntent(intent: android.content.Intent) {
@@ -93,6 +94,18 @@ class MainActivity : ComponentActivity() {
         openChatFrom(intent)
         joinFrom(intent)
         receiptLinkFrom(intent)
+        receiptFileFrom(intent)
+    }
+
+    /** A receipt's PDF, or a picture of it, shared to the app: read, and its products come up to confirm. */
+    private fun receiptFileFrom(intent: android.content.Intent?) {
+        val i = intent ?: return
+        val type = i.type ?: return
+        if (i.action != android.content.Intent.ACTION_SEND || !(type == "application/pdf" || type.startsWith("image/"))) return
+        @Suppress("DEPRECATION")
+        val uri = i.getParcelableExtra<android.net.Uri>(android.content.Intent.EXTRA_STREAM) ?: return
+        i.removeExtra(android.content.Intent.EXTRA_STREAM)
+        vm.requestReceiptUri(uri, type)
     }
 
     /**
@@ -102,6 +115,8 @@ class MainActivity : ComponentActivity() {
     private fun receiptLinkFrom(intent: android.content.Intent?) {
         val i = intent ?: return
         val isView = i.action == android.content.Intent.ACTION_VIEW
+        // a shared file (a PDF, a picture) is [receiptFileFrom]'s; only shared text is looked at for a link
+        if (i.action == android.content.Intent.ACTION_SEND && i.type?.startsWith("text/") != true) return
         val text = when (i.action) {
             android.content.Intent.ACTION_VIEW -> i.dataString
             android.content.Intent.ACTION_SEND -> i.getStringExtra(android.content.Intent.EXTRA_TEXT)

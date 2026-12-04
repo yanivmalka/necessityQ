@@ -15,12 +15,12 @@ import kotlinx.coroutines.withTimeoutOrNull
  * The picture is sent once and not kept. Throws a [ReceiptReadException] whose message says why it could not.
  */
 class FirebaseReceiptReader(private val functions: FirebaseFunctions) : ReceiptReader {
-    override suspend fun read(householdId: String, jpeg: ByteArray): ReceiptReading = call(
+    override suspend fun read(householdId: String, bytes: ByteArray, mimeType: String): ReceiptReading = call(
         "readReceipt",
         mapOf(
             "householdId" to householdId,
-            "image" to Base64.encodeToString(jpeg, Base64.NO_WRAP),
-            "mimeType" to "image/jpeg",
+            "image" to Base64.encodeToString(bytes, Base64.NO_WRAP),
+            "mimeType" to mimeType,
         ),
     )
 
@@ -69,6 +69,7 @@ class FirebaseReceiptReader(private val functions: FirebaseFunctions) : ReceiptR
             store = (data["store"] as? String)?.trim()?.ifEmpty { null },
             date = (data["date"] as? String)?.trim()?.ifEmpty { null },
             total = (data["total"] as? Number)?.toDouble(),
+            itemCount = (data["itemCount"] as? Number)?.toInt()?.takeIf { it > 0 },
             lines = lines,
         )
     }

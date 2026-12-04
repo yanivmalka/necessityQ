@@ -27,6 +27,8 @@ data class ReceiptReading(
     val date: String?,
     val total: Double?,
     val lines: List<ReceiptLine>,
+    /** How many items the receipt says it has ("85 פריטים"); null when it does not say. A web receipt may show only the first few. */
+    val itemCount: Int? = null,
 )
 
 /** Why a receipt could not be read, in words for the household ("הגעתם למכסת הקבלות להיום"). */
@@ -34,8 +36,8 @@ class ReceiptReadException(message: String, cause: Throwable? = null) : Exceptio
 
 /** Port: reads a receipt (Gemini, through cloud functions). Throws [ReceiptReadException] when it cannot. */
 interface ReceiptReader {
-    /** A photo (or a screenshot) of a receipt. */
-    suspend fun read(householdId: String, jpeg: ByteArray): ReceiptReading
+    /** A receipt file: a photo or screenshot (JPEG, the default), or the receipt's own PDF (`application/pdf`). */
+    suspend fun read(householdId: String, bytes: ByteArray, mimeType: String = "image/jpeg"): ReceiptReading
 
     /** The digital receipt behind a link from an SMS ([ReceiptLinks.find]); the server downloads it. */
     suspend fun readLink(householdId: String, url: String): ReceiptReading
@@ -94,6 +96,17 @@ object ReceiptImport {
         "kilogram" to QuantityUnit.KILOGRAM, "gram" to QuantityUnit.GRAM,
         "liter" to QuantityUnit.LITER, "milliliter" to QuantityUnit.MILLILITER,
     )
+
+    /**
+     * How many items of the receipt were not read, when it is more than a few (the receipt counts bags and deposits that
+     * are not products, so a small gap is normal). A web receipt that shows only the first items says "הצגת עוד N פריטים":
+     * the household is told, so a partial receipt is not taken for the whole.
+     */
+    fun unreadItems(reading: ReceiptReading): Int {
+        val count = reading.itemCount ?: return 0
+        val missing = count - reading.lines.size
+        return if (missing > maxOf(3, count / 10)) missing else 0
+    }
 
     /** The product lines of the reading as list items; the same product on several lines is one item, amounts added. */
     fun items(reading: ReceiptReading): List<ReceiptItem> {
