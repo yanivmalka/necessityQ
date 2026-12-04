@@ -1146,6 +1146,10 @@ private fun BranchQuotesStrip(vm: AppViewModel, chosen: app.necessityq.domain.Br
     val compared = quotes.filter { it.comparable }
     val cheapest = compared.minOfOrNull { it.price }
 
+    // the chosen product got cheaper lately (ROADMAP 0.7)
+    app.necessityq.domain.PriceDrops.of(chosen, java.time.LocalDate.now().toString())?.let { drop ->
+        Text("▼ ${drop.label}", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = NqPalette.PriceDown)
+    }
     Text(
         "${chosen.name} בסופרים שבמעקב",
         style = MaterialTheme.typography.labelLarge,

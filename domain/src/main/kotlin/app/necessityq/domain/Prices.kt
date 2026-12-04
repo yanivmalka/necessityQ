@@ -254,11 +254,17 @@ object PriceData {
      * it per 100 g); a branch where it can't be put in that unit keeps its own prices, marked not comparable.
      */
     fun quotes(code: String, internalCode: Boolean, homeChain: String, branches: List<PriceBranch>, prices: Map<String, BranchPrices>): List<BranchQuote> {
-        val found = branches.mapNotNull { b ->
+        val direct = branches.mapNotNull { b ->
             if (internalCode && b.chainKey != homeChain) return@mapNotNull null
             prices[b.id]?.products?.firstOrNull { it.code == code }?.let { b to it }
         }
-        val reference = found.firstOrNull()?.second ?: return emptyList()
+        val reference = direct.firstOrNull()?.second ?: return emptyList()
+        // a chain's own code means nothing elsewhere: the same product (brand, name, size) at the other chains
+        val matched = if (!internalCode) emptyList() else branches.mapNotNull { b ->
+            if (b.chainKey == homeChain) return@mapNotNull null
+            prices[b.id]?.products?.let { ProductMatch.find(reference, it, byBarcode = false) }?.let { b to it }
+        }
+        val found = branches.mapNotNull { b -> direct.firstOrNull { it.first.id == b.id } ?: matched.firstOrNull { it.first.id == b.id } }
         return found.map { (b, p) ->
             // the same factor turns today's and the previous price into the reference's unit
             val scale = inUnitOf(reference, p)?.takeIf { p.price > 0 }?.let { it / p.price }

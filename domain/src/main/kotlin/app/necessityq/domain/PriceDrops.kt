@@ -6,7 +6,7 @@ import java.time.LocalDate
 data class PriceDrop(val product: BranchProduct, val previous: Double, val price: Double, val since: String) {
     val amount: Double get() = previous - price
     val percent: Double get() = amount / previous
-    val label: String get() = "ירד ב-${PriceComparisons.percent(percent)}: ${PriceData.formatPrice(previous)} ← ${PriceData.formatPrice(price)}"
+    val label: String get() = "ירד ב-${PriceComparisons.percent(percent)}, מ-${PriceData.formatPrice(previous)} ל-${PriceData.formatPrice(price)}"
 }
 
 /**
