@@ -53,6 +53,7 @@ import java.security.SecureRandom
 class FirebaseHouseholdRepository(
     private val auth: FirebaseAuth,
     private val db: FirebaseFirestore,
+    private val functions: com.google.firebase.functions.FirebaseFunctions? = null,
 ) : HouseholdRepository {
 
     override val isShared: Boolean = true
@@ -269,6 +270,14 @@ class FirebaseHouseholdRepository(
             SetOptions.merge(),
         ).await()
         // the session then keeps a copy of the Google picture (cacheGooglePhoto)
+    }
+
+    override suspend fun deleteAccount() {
+        val fn = functions ?: error("מחיקת חשבון דורשת חיבור לשרת")
+        fn.getHttpsCallable("deleteAccount").call().await()
+        // the account is gone on the server: leave it here too, and carry on as a fresh guest
+        lastProfileKey = null
+        auth.signOut()
     }
 
     override suspend fun signOut() {

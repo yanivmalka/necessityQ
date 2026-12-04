@@ -2,6 +2,8 @@ import { initializeApp } from "firebase-admin/app";
 import { FieldValue, getFirestore } from "firebase-admin/firestore";
 import { getMessaging } from "firebase-admin/messaging";
 import { getStorage } from "firebase-admin/storage";
+import { getAuth } from "firebase-admin/auth";
+import { planDeparture } from "./account";
 import { gunzipSync, gzipSync } from "fflate";
 import { setGlobalOptions } from "firebase-functions/v2";
 import { HttpsError, onCall } from "firebase-functions/v2/https";
@@ -565,3 +567,41 @@ export const suggestStarterList = onCall(
     return { items, model, cached: false };
   },
 );
+
+/**
+ * מחיקת חשבון: the signed-in user's own account and data are deleted for good (Google Play and the privacy policy
+ * require it). The user leaves their household (an owner hands it to the next member; the last member takes the
+ * household with them, with everything in it), their messages, invitations and profile are deleted, and the sign-in
+ * account itself is removed. Only the caller's own account; nothing is taken from the request but who is signed in.
+ * Family profiles that others still use stay with the household, as the privacy policy says.
+ */
+export const deleteAccount = onCall({ memory: "512MiB", timeoutSeconds: 300, invoker: "public" }, async (req) => {
+  if (!req.auth) throw new HttpsError("unauthenticated", "sign in first");
+  const uid = req.auth.uid;
+  const userRef = db.doc(`users/${uid}`);
+  const hid = (await userRef.get()).get("householdId") as string | undefined;
+  if (hid && !hid.includes("/")) {
+    const householdRef = db.doc(`households/${hid}`);
+    const household = await householdRef.get();
+    const members = (household.get("members") as string[] | undefined) ?? [];
+    if (members.includes(uid)) {
+      const plan = planDeparture(members, household.get("ownerId") as string | undefined, uid);
+      if (plan.deleteHousehold) {
+        await db.recursiveDelete(householdRef);
+      } else {
+        await householdRef.update({ members: plan.members, ownerId: plan.ownerId });
+        await householdRef.collection("members").doc(uid).delete();
+        // what the leaver wrote in the household's conversations goes with them
+        const writer = householdRef.collection("messages").where("authorId", "==", uid);
+        await Promise.all((await writer.get()).docs.map((d) => db.recursiveDelete(d.ref)));
+      }
+    }
+  }
+  // invitations the user created
+  const invites = await db.collection("invites").where("createdBy", "==", uid).get();
+  await Promise.all(invites.docs.map((d) => d.ref.delete()));
+  await db.recursiveDelete(userRef);
+  await getAuth().deleteUser(uid);
+  logger.info("account deleted");
+  return { deleted: true };
+});

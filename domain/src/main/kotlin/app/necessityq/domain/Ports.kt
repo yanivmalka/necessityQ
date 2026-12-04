@@ -35,6 +35,11 @@ interface HouseholdRepository {
     suspend fun signInWithGoogle(idToken: String): Unit = throw UnsupportedOperationException("דורש חיבור Firebase")
     /** Signs out of the Google account; the device continues as a fresh anonymous guest. */
     suspend fun signOut(): Unit = throw UnsupportedOperationException("דורש חיבור Firebase")
+    /**
+     * Deletes the account and its data for good (the `deleteAccount` function): the user leaves the household (the last
+     * member takes it with them), and the sign-in account is removed. The device then continues as a fresh guest.
+     */
+    suspend fun deleteAccount(): Unit = throw UnsupportedOperationException("דורש חיבור Firebase")
     /** Tells the others this member is in the app now ([active]) or left it; a heartbeat while it is in front. */
     suspend fun setPresence(active: Boolean) {}
     suspend fun updateDisplayName(name: String): Unit = throw UnsupportedOperationException("דורש חיבור Firebase")

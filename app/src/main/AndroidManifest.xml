@@ -422,6 +422,11 @@
             </intent-filter>
         </service>
 
+        <!-- AdMob app ID (the banner at the top of the screens); build.gradle.kts supplies it, a sample ID by default -->
+        <meta-data
+            android:name="com.google.android.gms.ads.APPLICATION_ID"
+            android:value="${admobAppId}" />
+
         <!-- installs Google's barcode-scanner module together with the app (no camera permission needed) -->
         <meta-data
             android:name="com.google.mlkit.vision.DEPENDENCIES"

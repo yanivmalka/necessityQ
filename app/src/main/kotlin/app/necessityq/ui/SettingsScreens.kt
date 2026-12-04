@@ -112,6 +112,7 @@ fun AccountScreen(vm: AppViewModel, account: Account, modifier: Modifier = Modif
     if (vm.supportsAccounts) AccountCard(vm, account)
     else Text("גרסה זו פועלת במצב מכשיר יחיד, ללא חשבון.")
     PermissionsCard()
+    if (vm.supportsAccounts) PrivacyCard(vm, account)
     SampleDataCard(vm)
     if (vm.canRunQuickChecks(account)) QuickChecksCard(vm)
     // "הדגמת התחלה": only for the accounts in FirstRunDemo
@@ -138,6 +139,61 @@ fun AccountScreen(vm: AppViewModel, account: Account, modifier: Modifier = Modif
                 dismissButton = { TextButton(onClick = { confirm = false }) { Text("ביטול") } },
             )
         }
+    }
+}
+
+/** "מדיניות פרטיות" and "תנאי שימוש": the pages are on the web (docs/privacy.html, docs/terms.html). */
+@Composable
+fun LegalLinksRow() {
+    val context = LocalContext.current
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        TextButton(onClick = { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(LegalLinks.PRIVACY))) }) { Text("מדיניות פרטיות") }
+        TextButton(onClick = { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(LegalLinks.TERMS))) }) { Text("תנאי שימוש") }
+    }
+}
+
+/**
+ * "פרטיות ומחיקת חשבון": the privacy pages, the choice about ads (where the law requires offering it), and deleting
+ * the account with all its data (Google Play requires it). Deleting asks twice, in words that say what goes.
+ */
+@Composable
+private fun PrivacyCard(vm: AppViewModel, account: Account) {
+    val context = LocalContext.current
+    var confirm by remember { mutableStateOf(false) }
+    SettingsCard("פרטיות ומחיקת חשבון") {
+        LegalLinksRow()
+        if (AdsConsent.privacyOptionsRequired) {
+            OutlinedButton(
+                onClick = { (context as? android.app.Activity)?.let(AdsConsent::showPrivacyOptions) },
+                modifier = Modifier.padding(horizontal = 4.dp),
+            ) { Text("אפשרויות פרטיות ופרסומות") }
+        }
+        OutlinedButton(
+            onClick = { confirm = true },
+            modifier = Modifier.padding(horizontal = 4.dp),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+        ) { Text("מחיקת החשבון והנתונים") }
+    }
+    if (confirm) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { confirm = false },
+            title = { Text("למחוק את החשבון?") },
+            text = {
+                Text(
+                    "אזהרה: הפעולה מוחקת לצמיתות את החשבון שלכם ואת הנתונים שלכם, ואי אפשר לבטל אותה. " +
+                        "תצאו מהבית, ההודעות וההזמנות שיצרתם יימחקו. אם אתם החבר האחרון בבית, " +
+                        "כל הבית יימחק: הרשימה, ההיסטוריה, המתכונים ובני המשפחה. " +
+                        "אם יש בבית עוד חברים, הבית נשאר להם, כולל פרופילי בני המשפחה שהוזנו.",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { confirm = false; vm.deleteAccount() },
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                ) { Text("מחיקה לצמיתות") }
+            },
+            dismissButton = { TextButton(onClick = { confirm = false }) { Text("ביטול") } },
+        )
     }
 }
 
@@ -903,6 +959,7 @@ fun AboutScreen(modifier: Modifier = Modifier) = PageScaffold("אודות", modi
     TextButton(onClick = {
         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/yanivmalka/necessityQ")))
     }) { Text("קוד המקור ב-GitHub") }
+    LegalLinksRow()
     if (BuildConfig.FIREBASE_CONFIGURED) CrashlyticsCheck()
 }
 
