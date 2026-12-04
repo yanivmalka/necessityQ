@@ -271,7 +271,10 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     /** Has the server read a receipt file: the receipt's own PDF (all its items), or a photo. Same confirmation. */
-    fun readReceiptFile(bytes: ByteArray, mimeType: String) = startReceipt { reader, hid -> reader.read(hid, bytes, mimeType) }
+    fun readReceiptFile(bytes: ByteArray, mimeType: String) = startReceipt(fromLink = false) { reader, hid, reading ->
+        reading.stage.value = ReadingStage.READING
+        reader.read(hid, bytes, mimeType)
+    }
 
     /**
      * A receipt that arrived (a link tapped in an SMS, a PDF or picture shared to the app) before the household was
