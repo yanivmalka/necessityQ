@@ -248,6 +248,7 @@ fun ListScreen(
     var showFinish by remember { mutableStateOf(false) }
     var showBin by remember { mutableStateOf(false) }
     val scan = rememberBarcodeScan(vm) { vm.onScanned(it) }
+    val listen = rememberVoiceAssistant(vm::voiceCommand)
     var showStoreDialog by remember { mutableStateOf(false) }
     var addOpen by remember { mutableStateOf(false) }
     val shopping = mode == ListMode.SHOP
@@ -644,6 +645,7 @@ fun ListScreen(
                 onSubmit = vm::submitQuery,
                 onClear = { vm.query.value = "" },
                 onScan = scan,
+                onVoice = listen,
                 modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp),
             )
             if (searchText.isNotBlank()) {
@@ -2450,6 +2452,7 @@ private fun QuickAddField(
     onSubmit: () -> Unit,
     onClear: () -> Unit,
     onScan: () -> Unit,
+    onVoice: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     OutlinedTextField(
@@ -2460,6 +2463,15 @@ private fun QuickAddField(
         leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
         trailingIcon = {
             if (query.isBlank()) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onVoice) {
+                    Box(
+                        Modifier.size(40.dp).clip(NqShapes.Panel).background(MaterialTheme.colorScheme.primaryContainer),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Default.Mic, contentDescription = "עוזר קולי: אפשר להגיד \"תוסיף חלב\"", tint = MaterialTheme.colorScheme.primary)
+                    }
+                }
                 IconButton(onClick = onScan) {
                     Box(
                         Modifier.size(40.dp).clip(NqShapes.Panel).background(MaterialTheme.colorScheme.primaryContainer),
@@ -2467,6 +2479,7 @@ private fun QuickAddField(
                     ) {
                         Icon(Icons.Default.QrCodeScanner, contentDescription = "הוספה בסריקת ברקוד", tint = MaterialTheme.colorScheme.primary)
                     }
+                }
                 }
             } else {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(end = 6.dp)) {
