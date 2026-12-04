@@ -44,6 +44,15 @@ class ReceiptImportTest {
         )) assertNull(bad, ReceiptLinks.find(bad))
     }
 
+    @Test fun `a receipt that shows only its first items is told, a small gap is not`() {
+        val ten = (1..10).map { line("מוצר $it", "מוצר $it") }.toTypedArray()
+        assertEquals(75, ReceiptImport.unreadItems(ReceiptReading("רמי לוי", "2026-11-27", 100.0, ten.toList(), itemCount = 85)))
+        // bags and deposits are counted by the receipt but are not products
+        assertEquals(0, ReceiptImport.unreadItems(ReceiptReading("רמי לוי", "2026-11-27", 100.0, ten.toList(), itemCount = 12)))
+        assertEquals(0, ReceiptImport.unreadItems(ReceiptReading("רמי לוי", "2026-11-27", 100.0, ten.toList(), itemCount = null)))
+        assertEquals(0, ReceiptImport.unreadItems(ReceiptReading("רמי לוי", "2026-11-27", 100.0, ten.toList(), itemCount = 5)))
+    }
+
     @Test fun `product lines become items, discounts bags and totals do not`() {
         val items = ReceiptImport.items(
             reading(

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MAX_BYTES, fetchReceiptLink, htmlToText, validateLink, validateLinkRequest, type FetchLike } from "../src/receiptLink";
+import { MAX_BYTES, fetchReceiptLink, htmlToText, redactReceiptText, validateLink, validateLinkRequest, type FetchLike } from "../src/receiptLink";
 
 const LINK = "https://digi.rami-levy.co.il/VIXfsKABpGmiVYbEOHf7";
 
@@ -125,5 +125,56 @@ describe("receipt link: fetching", () => {
     expect(await fetchReceiptLink(new URL(LINK), (async () => { throw new Error("timeout"); }) as FetchLike)).toBe("unreachable");
     const big = new Response(new Uint8Array(MAX_BYTES + 1), { headers: { "content-type": "application/pdf" } });
     expect(await fetchReceiptLink(new URL(LINK), fake({ [LINK]: () => big }).fetch)).toBe("too-large");
+  });
+});
+
+// the shape of a Rami Levy web receipt (Nuxt): every figure in its own element, the agorot apart from the shekels
+const RAMI_PAGE = `<html><body><div id="__nuxt"><div class="receipt">
+<div>היי דנה,</div><div>הקבלה הדיגיטלית שלך</div>
+<div><span>סניף גבעת שאול</span></div><div>סה"כ שולם</div><div><span>₪</span><span>1408</span><span>.27</span></div>
+<div>85 פריטים</div>
+<div class="item"><div>מבצע</div><div>מלפפון במלח 18-25 32</div><div>7290113192515</div>
+<div><span>₪</span><span>15</span><span>.90</span> 2 יח' -₪<span>9</span><span>.10</span></div></div>
+<div class="item"><div>בטטה</div><div>138</div><div><span>₪</span><span>3</span><span>.85</span> 0.652 ק"ג</div></div>
+<div class="item"><div>שקיות ידני</div><div>5998</div><div><span>₪</span><span>2</span><span>.50</span></div><div>25</div><div>יח'</div></div>
+<button>הצגת עוד 75 פריטים</button>
+<div>סיכום התשלום</div><div>ישראכרט מגנטי **5522 ₪ 1408 .27</div><div>סה"כ כולל מע"מ ₪ 1408 .27</div>
+<div>פרטי לקוח</div><div>שם מלא דנה כהן</div><div>טלפון 05****2055</div><div>אופן קבלה חשבונית בנייד</div>
+<div>תודה שרכשת אצלנו!</div></div></div></body></html>`;
+
+describe("receipt link: a Rami Levy page", () => {
+  it("joins prices split into shekels and agorot", () => {
+    const text = htmlToText(RAMI_PAGE);
+    expect(text).toContain("₪ 15.90");
+    expect(text).toContain("₪ 3.85");
+    expect(text).toContain("₪ 1408.27");
+    expect(text).not.toContain("15 .90"); // not left as a fragment
+  });
+
+  it("keeps what the model needs: the shop, the products with barcode, price and quantity, the count", () => {
+    const text = redactReceiptText(htmlToText(RAMI_PAGE));
+    expect(text).toContain("סניף גבעת שאול");
+    expect(text).toContain("7290113192515");
+    expect(text).toContain("0.652 ק\"ג");
+    expect(text).toContain("85 פריטים");
+    expect(text).toContain("הצגת עוד 75 פריטים");
+  });
+
+  it("does not hand the customer's details to the model", () => {
+    const text = redactReceiptText(htmlToText(RAMI_PAGE));
+    expect(text).not.toContain("דנה");
+    expect(text).not.toContain("כהן");
+    expect(text).not.toContain("05****2055");
+    expect(text).not.toContain("5522");
+    expect(text).not.toContain("פרטי לקוח");
+    expect(text).toContain("סיכום התשלום"); // the totals stay
+  });
+
+  it("is fetched, cleaned and ready for the model", async () => {
+    const { fetch } = fake({ [LINK]: () => html(RAMI_PAGE) });
+    const r = (await fetchReceiptLink(new URL(LINK), fetch)) as { kind: string; text: string };
+    expect(r.kind).toBe("text");
+    expect(r.text).not.toContain("דנה");
+    expect(r.text).toContain("מלפפון במלח");
   });
 });

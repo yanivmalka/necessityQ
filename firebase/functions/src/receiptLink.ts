@@ -87,9 +87,27 @@ export function htmlToText(html: string): string {
     .split("\n")
     .map((line) => line.replace(/[ \t]+/g, " ").replace(/(\|\s*)+$/, "").trim())
     .filter(Boolean)
-    .join("\n");
+    .join("\n")
+    // a price whose agorot sit in their own element ("₪ 15 .90") is one number
+    .replace(/(\d)\s+\.(\d{1,2})(?!\d)/g, "$1.$2");
   const combined = data.length ? `${text}\n\n[page data]\n${data.join("\n")}` : text;
   return combined.slice(0, MAX_TEXT_CHARS);
+}
+
+/**
+ * What the model does not need to read a receipt, and is the customer's: the greeting with their name, the customer
+ * details (name, phone, how the receipt was sent), and the card. The text is cut at the customer details, which come
+ * after the payment summary.
+ */
+export function redactReceiptText(text: string): string {
+  // not \b: it knows only Latin letters, so it never sees the end of a Hebrew word
+  const cut = text.search(/^פרטי לקוח(?!\p{L})/mu);
+  const head = cut >= 0 ? text.slice(0, cut) : text;
+  return head
+    .replace(/^היי [^\n,]{0,40},\s*/m, "")
+    .replace(/\S*\*{2,}\d+/g, "")
+    .replace(/^.*(?:שם מלא|טלפון|ח\.?פ).*$/gm, "")
+    .replace(/\n{3,}/g, "\n\n");
 }
 
 async function readCapped(res: Response, cap: number): Promise<Uint8Array | null> {
@@ -156,7 +174,12 @@ export async function fetchReceiptLink(start: URL, fetchImpl: FetchLike = fetch 
     if (!res.ok) return "unreachable";
 
     const type = (res.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
-    const bytes = await readCapped(res, MAX_BYTES);
+    let bytes: Uint8Array | null;
+    try {
+      bytes = await readCapped(res, MAX_BYTES);
+    } catch {
+      return "unreachable"; // cut off, or too slow, while the page was coming
+    }
     if (!bytes) return "too-large";
     if (type === "application/pdf" || type === "image/jpeg" || type === "image/png" || type === "image/webp") {
       return { kind: "file", data: Buffer.from(bytes).toString("base64"), mimeType: type };
@@ -164,7 +187,7 @@ export async function fetchReceiptLink(start: URL, fetchImpl: FetchLike = fetch 
     if (type === "image/jpg") return { kind: "file", data: Buffer.from(bytes).toString("base64"), mimeType: "image/jpeg" };
     if (type.startsWith("text/") || type === "application/json" || type === "application/xhtml+xml" || type === "") {
       const body = new TextDecoder("utf-8").decode(bytes);
-      const text = type === "application/json" || type === "text/plain" ? body.slice(0, MAX_TEXT_CHARS) : htmlToText(body);
+      const text = redactReceiptText(type === "application/json" || type === "text/plain" ? body.slice(0, MAX_TEXT_CHARS) : htmlToText(body));
       return text.replace(/\s+/g, " ").trim().length >= MIN_TEXT_CHARS ? { kind: "text", text } : "empty-page";
     }
     return "unsupported";

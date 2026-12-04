@@ -227,15 +227,56 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
         reader.readLink(hid, url)
     }
 
-    /** A receipt link that arrived (tapped in an SMS, shared, pasted) before the household was loaded: read once it is. */
-    private val pendingReceiptLink = MutableStateFlow<String?>(null)
-    fun requestReceiptLink(url: String) { pendingReceiptLink.value = url }
+    /** Has the server read a receipt file: the receipt's own PDF (all its items), or a photo. Same confirmation. */
+    fun readReceiptFile(bytes: ByteArray, mimeType: String) = startReceipt { reader, hid -> reader.read(hid, bytes, mimeType) }
+
+    /**
+     * A receipt that arrived (a link tapped in an SMS, a PDF or picture shared to the app) before the household was
+     * loaded: read once it is. Holds what to do, run when the session is ready.
+     */
+    private val pendingReceipt = MutableStateFlow<(() -> Unit)?>(null)
+    fun requestReceiptLink(url: String) { pendingReceipt.value = { readReceiptLink(url) } }
+    fun requestReceiptUri(uri: android.net.Uri, mimeType: String?) { pendingReceipt.value = { readReceiptUri(uri, mimeType) } }
 
     init {
         viewModelScope.launch {
-            combine(session, pendingReceiptLink) { s, url -> if (s is Session.SignedIn && s.household != null) url else null }
+            combine(session, pendingReceipt) { s, work -> if (s is Session.SignedIn && s.household != null) work else null }
                 .filterNotNull()
-                .collect { url -> pendingReceiptLink.value = null; readReceiptLink(url) }
+                .collect { work -> pendingReceipt.value = null; work() }
+        }
+    }
+
+    /** Reads a PDF or a picture the user chose or shared (a content address); a file over [MAX_RECEIPT_FILE_BYTES] is refused. */
+    fun readReceiptUri(uri: android.net.Uri, mimeType: String?) {
+        viewModelScope.launch {
+            val context = container.appContext
+            if (mimeType == "application/pdf") {
+                val bytes = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openInputStream(uri)?.use { input ->
+                            val out = java.io.ByteArrayOutputStream()
+                            val buffer = ByteArray(64 * 1024)
+                            while (true) {
+                                val n = input.read(buffer)
+                                if (n < 0) break
+                                out.write(buffer, 0, n)
+                                if (out.size() > MAX_RECEIPT_FILE_BYTES) return@use null // too large: stop reading
+                            }
+                            out.toByteArray()
+                        }
+                    }.getOrNull()
+                }
+                when {
+                    bytes == null -> _messages.tryEmit("לא ניתן לקרוא את הקובץ, או שהוא גדול מדי (עד 6 MB)")
+                    bytes.isEmpty() -> _messages.tryEmit("הקובץ ריק")
+                    else -> readReceiptFile(bytes, "application/pdf")
+                }
+            } else {
+                val bitmap = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    app.necessityq.platform.ImageCodec.fromUri(context, uri, app.necessityq.platform.ImageCodec.RECEIPT_SIDE)
+                }
+                if (bitmap == null) _messages.tryEmit("לא ניתן לקרוא את התמונה") else readReceipt(bitmap)
+            }
         }
     }
 
@@ -2913,6 +2954,8 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
 
     companion object {
         const val MAX_BRANCHES = 5
+        /** The largest receipt file (a PDF) sent to be read: the server takes up to 6 MB (functions/src/receipt.ts). */
+        const val MAX_RECEIPT_FILE_BYTES = 6_000_000
         /** Promotions and stock are checked every half hour (and on every opening). */
         const val OFFERS_MINUTES = 30
         /** Pause in typing before a search runs. */

@@ -6,6 +6,8 @@ describe("receipt reading: requests", () => {
   it("accepts a household and a Base64 picture", () => {
     expect(validateRequest({ householdId: "h1", image: "QUJD" })).toEqual({ householdId: "h1", image: "QUJD", mimeType: "image/jpeg" });
     expect(validateRequest({ householdId: "h1", image: "QUJD", mimeType: "image/png" })).toMatchObject({ mimeType: "image/png" });
+    // the receipt's own PDF, a few MB
+    expect(validateRequest({ householdId: "h1", image: "A".repeat(5_000_000), mimeType: "application/pdf" })).toMatchObject({ mimeType: "application/pdf" });
   });
 
   it("refuses what is not a receipt photo", () => {
@@ -14,7 +16,7 @@ describe("receipt reading: requests", () => {
     expect(typeof validateRequest({ householdId: "h1" })).toBe("string");
     expect(typeof validateRequest({ householdId: "h1", image: "not base64!" })).toBe("string");
     expect(typeof validateRequest({ householdId: "h1", image: "A".repeat(MAX_IMAGE_CHARS + 1) })).toBe("string");
-    expect(typeof validateRequest({ householdId: "h1", image: "QUJD", mimeType: "application/pdf" })).toBe("string");
+    expect(typeof validateRequest({ householdId: "h1", image: "QUJD", mimeType: "application/zip" })).toBe("string");
     expect(typeof validateRequest(null)).toBe("string");
   });
 });
@@ -59,6 +61,16 @@ describe("receipt reading: the model's answer", () => {
     expect(r.lines[3]).toMatchObject({ amount: null, unit: null, lineTotal: null, category: "OTHER" });
   });
 
+  it("keeps the item count the receipt states, and drops nonsense", () => {
+    const make = (itemCount: unknown) => parseReceipt(JSON.stringify({ store: "", date: "", total: 0, itemCount, lines: [] }))!.itemCount;
+    expect(make(85)).toBe(85);
+    expect(make(0)).toBeNull();
+    expect(make(-3)).toBeNull();
+    expect(make(2.5)).toBeNull();
+    expect(make("85")).toBeNull();
+    expect(make(99999)).toBeNull();
+  });
+
   it("is null when it is not the expected JSON", () => {
     expect(parseReceipt(undefined)).toBeNull();
     expect(parseReceipt("not json")).toBeNull();
@@ -67,7 +79,7 @@ describe("receipt reading: the model's answer", () => {
 
   it("an unreadable total and date are null, not zero", () => {
     const r = parseReceipt(JSON.stringify({ store: "", date: "", total: 0, lines: [] }))!;
-    expect(r).toEqual({ store: null, date: null, total: null, lines: [] });
+    expect(r).toEqual({ store: null, date: null, total: null, itemCount: null, lines: [] });
   });
 });
 
