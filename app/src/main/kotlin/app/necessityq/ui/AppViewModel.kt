@@ -2668,6 +2668,14 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
         _messages.tryEmit("התחברת עם חשבון Google")
     }
 
+    /** Deletes the account and its data for good (after the user confirmed it in the account page). */
+    fun deleteAccount() = launchSafe {
+        val uid = me
+        if (uid.isNotEmpty()) runCatching { container.chatPush?.unregister(uid) }
+        container.household.deleteAccount()
+        _messages.tryEmit("החשבון והנתונים נמחקו")
+    }
+
     fun signOut() = launchSafe {
         val uid = me
         if (uid.isNotEmpty()) runCatching { container.chatPush?.unregister(uid) }

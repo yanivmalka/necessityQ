@@ -53,7 +53,11 @@ class AppContainer(context: Context) {
             db.firestoreSettings = FirebaseFirestoreSettings.Builder()
                 .setLocalCacheSettings(PersistentCacheSettings.newBuilder().build()) // full offline support
                 .build()
-            household = FirebaseHouseholdRepository(FirebaseAuth.getInstance(firebase), db)
+            household = FirebaseHouseholdRepository(
+                FirebaseAuth.getInstance(firebase),
+                db,
+                com.google.firebase.functions.FirebaseFunctions.getInstance(firebase, "me-west1"),
+            )
             chatPush = app.necessityq.data.firebase.ChatPush(db, com.google.firebase.functions.FirebaseFunctions.getInstance(firebase, "me-west1"))
             interpreter = app.necessityq.data.firebase.FirebaseItemInterpreter(
                 com.google.firebase.functions.FirebaseFunctions.getInstance(firebase, "me-west1"),

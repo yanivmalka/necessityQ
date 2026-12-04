@@ -28,7 +28,7 @@ import com.google.android.gms.ads.LoadAdError
 import com.google.android.gms.ads.MobileAds
 import kotlin.concurrent.thread
 
-/** Starts the ads SDK off the main thread (as Google recommends); called once from the application. */
+/** Starts the ads SDK off the main thread (as Google recommends); called once, after the consent allows ads. */
 fun initAds(context: Context) {
     thread(name = "ads-init") { MobileAds.initialize(context) }
 }
@@ -40,6 +40,8 @@ fun initAds(context: Context) {
  */
 @Composable
 fun AdBanner(modifier: Modifier = Modifier) {
+    // no consent yet (or refused): no banner, and nothing is requested
+    if (!AdsConsent.canRequestAds) return
     val context = LocalContext.current
     BoxWithConstraints(
         modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background).windowInsetsPadding(WindowInsets.statusBars),

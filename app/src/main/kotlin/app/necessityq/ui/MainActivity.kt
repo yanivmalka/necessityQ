@@ -72,6 +72,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        AdsConsent.gather(this)
         setContent {
             val bright by vm.brightTheme.collectAsStateWithLifecycle()
             val palette by vm.palette.collectAsStateWithLifecycle()

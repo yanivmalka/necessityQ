@@ -10,6 +10,5 @@ class NecessityApp : Application() {
         super.onCreate()
         app.necessityq.platform.CrashReport.install(this)
         container = AppContainer(this)
-        app.necessityq.ui.initAds(this)
     }
 }
