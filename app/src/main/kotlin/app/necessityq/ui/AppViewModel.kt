@@ -195,9 +195,14 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
     /** A receipt photo being read by the model, or its reading waiting for the household to confirm. */
     sealed interface ReceiptState {
         /** A new instance per photo, so a result that arrives after cancelling is told apart from the next photo's. */
-        class Reading : ReceiptState
+        class Reading(val fromLink: Boolean) : ReceiptState {
+            /** What is happening now, so the dialog tells it instead of only "wait". */
+            val stage = MutableStateFlow(ReadingStage.PREPARING)
+        }
         data class Result(val reading: app.necessityq.domain.ReceiptReading, val items: List<app.necessityq.domain.ReceiptItem>) : ReceiptState
     }
+
+    enum class ReadingStage { PREPARING, READING }
 
     private val _receipt = MutableStateFlow<ReceiptState?>(null)
     val receipt: StateFlow<ReceiptState?> = _receipt
@@ -206,17 +211,21 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
     val receiptsAvailable: Boolean get() = container.receiptReader != null
 
     /** Sends a photo of a receipt to be read; the lines come back to be confirmed ([receipt]). */
-    fun readReceipt(bitmap: android.graphics.Bitmap) = startReceipt { reader, hid ->
+    fun readReceipt(bitmap: android.graphics.Bitmap) = startReceipt(fromLink = false) { reader, hid, reading ->
         val jpeg = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
             app.necessityq.platform.ImageCodec.compress(
                 bitmap, app.necessityq.platform.ImageCodec.RECEIPT_SIDE, app.necessityq.platform.ImageCodec.RECEIPT_BYTES,
             )
         }
+        reading.stage.value = ReadingStage.READING
         reader.read(hid, jpeg)
     }
 
     /** Has the server read the digital receipt behind a link (an SMS from the supermarket); same confirmation as a photo. */
-    fun readReceiptLink(url: String) = startReceipt { reader, hid -> reader.readLink(hid, url) }
+    fun readReceiptLink(url: String) = startReceipt(fromLink = true) { reader, hid, reading ->
+        reading.stage.value = ReadingStage.READING
+        reader.readLink(hid, url)
+    }
 
     /** A receipt link that arrived (tapped in an SMS, shared, pasted) before the household was loaded: read once it is. */
     private val pendingReceiptLink = MutableStateFlow<String?>(null)
@@ -230,15 +239,18 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
-    private fun startReceipt(read: suspend (app.necessityq.domain.ReceiptReader, String) -> app.necessityq.domain.ReceiptReading) {
+    private fun startReceipt(
+        fromLink: Boolean,
+        read: suspend (app.necessityq.domain.ReceiptReader, String, ReceiptState.Reading) -> app.necessityq.domain.ReceiptReading,
+    ) {
         val reader = container.receiptReader
         val (hid, _, _) = ctx() ?: return
         if (reader == null) { _messages.tryEmit("קריאת קבלות דורשת חיבור לבית משותף"); return }
         if (_receipt.value != null) return
-        val asking = ReceiptState.Reading()
+        val asking = ReceiptState.Reading(fromLink)
         _receipt.value = asking
         viewModelScope.launch {
-            val outcome = runCatching { read(reader, hid) }
+            val outcome = runCatching { read(reader, hid, asking) }
             if (_receipt.value !== asking) return@launch // cancelled meanwhile
             val reading = outcome.getOrNull()
             val items = reading?.let(app.necessityq.domain.ReceiptImport::items).orEmpty()

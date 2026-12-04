@@ -29,6 +29,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -40,6 +42,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.necessityq.domain.Quantity
@@ -48,6 +51,7 @@ import app.necessityq.domain.ReceiptLinks
 import app.necessityq.platform.ImageCodec
 import app.necessityq.ui.icons.Icons
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -141,23 +145,47 @@ fun ReceiptSheet(vm: AppViewModel) {
     val state by vm.receipt.collectAsStateWithLifecycle()
     when (val s = state) {
         null -> Unit
-        is AppViewModel.ReceiptState.Reading -> AlertDialog(
-            onDismissRequest = vm::closeReceipt,
-            icon = { Icon(Icons.Default.PhotoCamera, null) },
-            title = { Text("קורא את הקבלה…") },
-            text = {
-                Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    CircularProgressIndicator()
-                    Text("זה לוקח כמה שניות.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            },
-            confirmButton = {},
-            dismissButton = { TextButton(onClick = vm::closeReceipt) { Text("ביטול") } },
-        )
+        is AppViewModel.ReceiptState.Reading -> ReadingDialog(s, onCancel = vm::closeReceipt)
         is AppViewModel.ReceiptState.Result -> ReceiptResultDialog(
             s, onAdd = { vm.confirmReceipt(s, it) }, onDismiss = vm::closeReceipt,
         )
     }
+}
+
+/** The wait: what is being done now, the seconds that passed, and, when it runs long, that it is still working. */
+@Composable
+private fun ReadingDialog(reading: AppViewModel.ReceiptState.Reading, onCancel: () -> Unit) {
+    val stage by reading.stage.collectAsStateWithLifecycle()
+    var seconds by remember(reading) { mutableIntStateOf(0) }
+    LaunchedEffect(reading) {
+        while (true) { delay(1_000); seconds++ }
+    }
+    val what = when {
+        stage == AppViewModel.ReadingStage.PREPARING -> "מכינים את התמונה לשליחה"
+        reading.fromLink -> "מורידים את הקבלה מהספק וקוראים את השורות"
+        else -> "קוראים את השורות ומתאימים אותן למוצרים"
+    }
+    val hint = when {
+        seconds < 10 -> "בדרך כלל זה לוקח בין 5 ל-20 שניות."
+        seconds < 30 -> "עדיין עובדים על זה. קבלה ארוכה לוקחת יותר."
+        seconds < 60 -> "השירות עמוס והוא מנסה שוב לבד. אפשר להמתין עוד קצת."
+        else -> "זה לוקח יותר מהרגיל. אפשר לבטל ולנסות שוב."
+    }
+    AlertDialog(
+        onDismissRequest = onCancel,
+        icon = { Icon(Icons.Default.PhotoCamera, null) },
+        title = { Text("קורא את הקבלה…") },
+        text = {
+            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                CircularProgressIndicator()
+                Text(what, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
+                Text("עברו $seconds שניות", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                Text(hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+            }
+        },
+        confirmButton = {},
+        dismissButton = { TextButton(onClick = onCancel) { Text("ביטול") } },
+    )
 }
 
 @Composable
