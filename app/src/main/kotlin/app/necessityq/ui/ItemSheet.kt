@@ -236,7 +236,7 @@ fun ItemSheet(
                 // the pack the household buys: +/- step by it, and the amount reads in it ("30 יח' · מארז 30")
                 vm.packOf(line.itemId)?.let { pack ->
                     Text(
-                        "גודל הקנייה: ${pack.label()}" + (line.quantity?.let { " · " + pack.describe(it) } ?: ""),
+                        "גודל הקנייה: ${pack.label()}" + (line.quantity?.let { pack.describe(it).takeIf { d -> d != pack.label() }?.let { d -> " · $d" } } ?: ""),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 6.dp),

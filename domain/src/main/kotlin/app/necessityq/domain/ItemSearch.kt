@@ -146,8 +146,9 @@ object ItemSearch {
         // another thing ("תפוחי אדמה" are not "תפוחים"), unless the pair is a name of what was typed ("שוקי עוף").
         // It is not offered at all: typing "ביצי" (or "ביצי שו") still finds it
         if (constructs.any { j -> j + 1 !in matchedAt && !sameItem(q, "${name[j]} ${name[j + 1]}") }) return null
-        val close = !relaxed && !(beginningOfWord && lastIsWord)
-        return Match(total - name.size, close)
+        // a longer word that only begins with the whole word typed is another thing ("לחם" is not "לחמית"): not offered
+        if (beginningOfWord && lastIsWord) return null
+        return Match(total - name.size, !relaxed)
     }
 
     /** A candidate with how it fits. */

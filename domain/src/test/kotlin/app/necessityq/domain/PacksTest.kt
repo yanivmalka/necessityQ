@@ -36,6 +36,16 @@ class PacksTest {
         assertNull(HouseholdPacks.resolve("עגבניות", null, null, null, Quantity(1.0, QuantityUnit.KILOGRAM)))
     }
 
+    @Test fun `a count of 2 L cartons reads as liters, not as units`() {
+        val milk = Pack(1, liters(2.0))
+        assertEquals(liters(4.0), milk.asContent(Quantity.pieces(2)))
+        assertEquals("4 ליטר · 2 יח' של 2 ליטר", milk.describe(Quantity.pieces(2)))
+        assertEquals("2 ליטר", milk.describe(Quantity.pieces(1)))
+        assertEquals("4 ליטר", stepperAmount("חלב", null, Quantity.pieces(2), milk))
+        assertEquals(liters(6.0), milk.step(Quantity.pieces(2), +1))
+        assertEquals(liters(2.0), milk.step(Quantity.pieces(2), -1))
+    }
+
     @Test fun `amounts are whole packs, shown with them, stepped by them`() {
         val yoghurt = Pack(8)
         assertEquals(Quantity.pieces(16), yoghurt.nearest(Quantity.pieces(19)))
