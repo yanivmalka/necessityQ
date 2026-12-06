@@ -58,6 +58,15 @@ class ChatPushService : FirebaseMessagingService() {
 
     override fun onMessageReceived(message: RemoteMessage) {
         val data = message.data
+        if (data["type"] == "priceDrop") {
+            // a drop of a product the household chose, from the server's hourly price check (ROADMAP 0.7); the key is
+            // the app's own, so a drop the open app already told is not told again
+            val me = runCatching { FirebaseAuth.getInstance().currentUser?.uid }.getOrNull()
+            if (data["to"] != null && me != null && data["to"] != me) return
+            val key = data["key"] ?: return
+            app.necessityq.platform.PriceAlerter.alert(this, key, data["title"] ?: "ירידת מחיר", data["body"].orEmpty())
+            return
+        }
         if (data["type"] != "chat") return
         val messageId = data["messageId"] ?: return
         val itemId = data["itemId"] ?: return

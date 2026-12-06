@@ -12,6 +12,7 @@ import { onMessagePublished } from "firebase-functions/v2/pubsub";
 import { GoogleGenAI } from "@google/genai";
 import { GoogleAuth } from "google-auth-library";
 import { guardConfig, parseNotification, shouldCut } from "./budget";
+import { dropsFor } from "./priceDrops";
 import { AlertTarget, ChatMessage, alertTargets, alertText, isDeadToken } from "./chat";
 import * as logger from "firebase-functions/logger";
 import {
@@ -27,7 +28,7 @@ import {
   tick,
   withDefaults,
 } from "./ingest";
-import { Branch, Snapshot } from "./model";
+import { Branch, Snapshot, SnapshotItem } from "./model";
 import { downloadTzameret, snapshotStats } from "./nutrition";
 import { DAILY_LIMIT, DEFAULT_MODEL, cacheKey, dayKey, readWithGemini, validateRequest } from "./interpret";
 import { baselineCacheKey, estimateWithGemini, validateBaselineRequest } from "./baseline";
@@ -162,8 +163,64 @@ export const pricesTick = onSchedule(
     const config = await loadConfig();
     const report = await tick(config, deps, 25 * 60_000);
     logger.info("prices tick", { report });
+    try {
+      logger.info("price drop push", await pushPriceDrops());
+    } catch (e) {
+      logger.error("price drop push failed", { error: (e as Error).message });
+    }
   },
 );
+
+/**
+ * After the prices are refreshed: each household whose chosen product (settings `preferred`) got cheaper at a
+ * followed branch is told by push, once per drop (`dropsTold` keeps the keys, the same as the app's own alert).
+ */
+async function pushPriceDrops(): Promise<{ households: number; sent: number }> {
+  const today = new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Jerusalem" });
+  const settings = await db.collectionGroup("settings").where("kind", "==", "priceBranches").get();
+  const snapshots = new Map<string, Promise<Snapshot | null>>();
+  const snapshotOf = (id: string) => {
+    if (!snapshots.has(id)) snapshots.set(id, firebaseStore.readSnapshot(id));
+    return snapshots.get(id)!;
+  };
+  let households = 0;
+  let sent = 0;
+  for (const doc of settings.docs) {
+    const preferred = (doc.get("preferred") ?? {}) as Record<string, string>;
+    const branchIds = ((doc.get("branchIds") as string[] | undefined) ?? []).slice(0, 10);
+    const hid = doc.ref.parent.parent?.id;
+    if (!hid || !Object.keys(preferred).length || !branchIds.length) continue;
+    const loaded = new Map<string, SnapshotItem[]>();
+    for (const id of branchIds) loaded.set(id, (await snapshotOf(id))?.items ?? []);
+    const told = ((doc.get("dropsTold") as string[] | undefined) ?? []);
+    const drops = dropsFor(preferred, branchIds, (id) => loaded.get(id) ?? [], today, new Set(told)).slice(0, 5);
+    if (!drops.length) continue;
+    const members = ((await db.doc(`households/${hid}`).get()).get("members") as string[] | undefined) ?? [];
+    const jobs: { uid: string; token: string; drop: (typeof drops)[number] }[] = [];
+    for (const uid of members) {
+      const tokens = ((await db.doc(`users/${uid}`).get()).get("pushTokens") as string[] | undefined) ?? [];
+      for (const token of tokens) for (const drop of drops) jobs.push({ uid, token, drop });
+    }
+    // told even with no phone to tell, so a phone that signs in later is not flooded with old drops
+    await doc.ref.set({ dropsTold: [...told, ...drops.map((d) => d.key)].slice(-300) }, { merge: true });
+    households++;
+    if (!jobs.length) continue;
+    const result = await getMessaging().sendEach(
+      jobs.map((j) => ({
+        token: j.token,
+        data: { type: "priceDrop", to: j.uid, key: j.drop.key, title: j.drop.title, body: j.drop.body },
+        android: { priority: "normal" as const, ttl: 24 * 3600 * 1000 },
+      })),
+    );
+    sent += result.successCount;
+    const dead = new Map<string, string[]>();
+    result.responses.forEach((r, i) => {
+      if (!r.success && isDeadToken(r.error?.code)) dead.set(jobs[i].uid, [...(dead.get(jobs[i].uid) ?? []), jobs[i].token]);
+    });
+    await Promise.all([...dead.entries()].map(([u, t]) => db.doc(`users/${u}`).update({ pushTokens: FieldValue.arrayRemove(...t) })));
+  }
+  return { households, sent };
+}
 
 /** The app asks for fresh prices of a branch (e.g. on shopping day or right after selecting it). */
 export const refreshBranch = onCall({ timeoutSeconds: 540, memory: "1GiB" }, async (req) => {
