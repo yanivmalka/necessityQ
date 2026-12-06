@@ -130,6 +130,8 @@ dependencies {
     implementation(libs.androidx.camera.lifecycle)
     implementation(libs.androidx.camera.view)
     implementation(libs.mlkit.barcode.scanning)
+    // CameraX hands back ListenableFuture (camera provider, torch) but keeps Guava off the compile classpath
+    implementation(libs.guava)
     implementation(libs.play.services.ads)
 
     implementation(libs.kotlinx.coroutines.android)
