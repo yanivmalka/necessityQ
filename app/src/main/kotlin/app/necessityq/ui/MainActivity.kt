@@ -328,6 +328,26 @@ private fun Root(vm: AppViewModel) {
                 go(to, from = if (to !in tabs && to.tab == Dest.HOME) Dest.HOME else null)
             }
 
+            // the voice assistant was asked to open a screen ("תפתח את המחירים"); back leads to where it was asked
+            LaunchedEffect(tabs) {
+                vm.voiceScreen.collect { screen ->
+                    val to = when (screen) {
+                        app.necessityq.domain.VoiceScreen.LIST -> Dest.LIST
+                        app.necessityq.domain.VoiceScreen.MENU -> Dest.MENU
+                        app.necessityq.domain.VoiceScreen.PRICES -> Dest.PRICES
+                        app.necessityq.domain.VoiceScreen.HOME -> Dest.HOME
+                        app.necessityq.domain.VoiceScreen.HISTORY -> Dest.HISTORY
+                        app.necessityq.domain.VoiceScreen.SETTINGS -> Dest.SETTINGS
+                        app.necessityq.domain.VoiceScreen.MESSAGES -> Dest.MESSAGES
+                        app.necessityq.domain.VoiceScreen.HELP -> Dest.HELP
+                        app.necessityq.domain.VoiceScreen.HOUSEHOLD -> Dest.HOUSEHOLD
+                    }
+                    // a tab turned off in the settings is not opened
+                    if (to in TABS && to !in tabs) vm.showMessage("${to.title}: הלשונית כבויה בהגדרות")
+                    else go(to, from = if (to in tabs) null else dest)
+                }
+            }
+
             // a swipe between the tabs (as between WhatsApp's chats, updates, communities and calls) selects the tab it lands on
             LaunchedEffect(pager, tabs) {
                 snapshotFlow { pager.settledPage }.collect { page ->

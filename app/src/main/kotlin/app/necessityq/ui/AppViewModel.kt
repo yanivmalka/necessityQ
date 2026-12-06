@@ -243,7 +243,69 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
             val now = lines.firstOrNull { it.itemId == itemId && it.status == LineStatus.NEEDED } ?: return
             if (before == null) container.service.delete(hid, now) else container.service.changeQuantity(hid, now, before.quantity)
         }
+
+        override suspend fun setQuantity(line: ListLine, quantity: Quantity?) {
+            val (hid, _, _) = signedIn()
+            container.service.changeQuantity(hid, line, quantity)
+        }
+
+        override suspend fun setNote(line: ListLine, note: String?) {
+            val (hid, _, _) = signedIn()
+            container.service.changeNote(hid, line, note)
+        }
+
+        override fun favorites(): Set<String> = this@AppViewModel.favorites.value
+
+        override suspend fun setFavorite(itemId: String, on: Boolean) {
+            val (hid, _, _) = signedIn()
+            container.collab.setFavorite(hid, itemId, on)
+        }
+
+        override fun shopping(): Boolean = mode.value == ListMode.SHOP
+
+        // the screens' own actions (main thread), as the buttons do them
+        override suspend fun setShopping(on: Boolean) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+            setMode(if (on) ListMode.SHOP else ListMode.PLAN)
+        }
+
+        override suspend fun finishShopping(): String = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+            val summary = app.necessityq.domain.TripSummary.of(snapshot.value?.lines.orEmpty()).text()
+            this@AppViewModel.finishShopping()
+            summary
+        }
+
+        override suspend fun clearBought(): List<ListLine> = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+            val bought = snapshot.value?.lines.orEmpty().filter { it.status == LineStatus.BOUGHT }
+            this@AppViewModel.clearBought()
+            bought
+        }
+
+        override suspend fun clearList(): List<ListLine> = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+            val all = snapshot.value?.lines.orEmpty().filter { it.status != LineStatus.REMOVED }
+            resetList(app.necessityq.domain.ResetScope.ALL)
+            all
+        }
+
+        override fun recipes(): List<app.necessityq.domain.Dish> = meals.value.dishes
+
+        override suspend fun addRecipe(dish: app.necessityq.domain.Dish) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+            addRecipeToList(dish.id, dish.listServings ?: dish.plannedServings)
+        }
+
+        override suspend fun removeRecipe(dish: app.necessityq.domain.Dish) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+            removeRecipeFromList(dish.id)
+        }
+
+        override fun dueItems(): List<app.necessityq.domain.ProposedItem> =
+            proposeList(app.necessityq.domain.GenerateMode.DUE)
+                .filter { it.preselected }
+                .map { app.necessityq.domain.ProposedItem(it.identity, it.quantity) }
     }
+
+    private val _voiceScreen = MutableSharedFlow<app.necessityq.domain.VoiceScreen>(extraBufferCapacity = 1)
+    /** A screen the voice assistant was asked to open: the main screen goes there. */
+    val voiceScreen: SharedFlow<app.necessityq.domain.VoiceScreen> = _voiceScreen
+    fun openVoiceScreen(screen: app.necessityq.domain.VoiceScreen) { _voiceScreen.tryEmit(screen) }
 
     /** Quick-add text being read by the model, or its reading waiting for the household to confirm. */
     sealed interface QuickReading {

@@ -84,4 +84,20 @@ class VoiceCommandTest {
         // without a sentence before, the same words are an add
         assertEquals(VoiceCommand.Add(listOf("לחם")), VoiceCommands.parse("וגם לחם"))
     }
+
+    @Test
+    fun `acting in the app`() {
+        assertEquals(VoiceCommand.SetQuantity("חלב", "3 ליטר"), VoiceCommands.parse("תשנה את החלב ל-3 ליטר"))
+        assertEquals(VoiceCommand.SetQuantity("ביצים", "שתיים"), VoiceCommands.parse("תעדכן ביצים לשתיים"))
+        assertEquals(VoiceCommand.Favorite(listOf("קוטג'")), VoiceCommands.parse("תסמן קוטג' כמועדף"))
+        assertEquals(VoiceCommand.AddRecipe("שקשוקה"), VoiceCommands.parse("תוסיף את המתכון של שקשוקה"))
+        assertEquals(VoiceCommand.StartShopping, VoiceCommands.parse("יוצאים לקנות"))
+        assertEquals(VoiceCommand.FinishShopping, VoiceCommands.parse("סיימתי לקנות"))
+        assertEquals(VoiceCommand.ClearBought, VoiceCommands.parse("תנקה את מה שנקנה"))
+        assertEquals(VoiceCommand.ClearList, VoiceCommands.parse("תמחק את כל הרשימה"))
+        assertEquals(VoiceCommand.WeekList, VoiceCommands.parse("תבנה רשימה לשבוע"))
+        assertEquals(VoiceCommand.Open(VoiceScreen.PRICES), VoiceCommands.parse("תפתח את המחירים"))
+        assertEquals(VoiceCommand.Open(VoiceScreen.SETTINGS), VoiceCommands.parse("לך להגדרות"))
+        assertEquals(VoiceCommand.Open(VoiceScreen.MESSAGES), VoiceCommands.parse("תפתח את הצ'אט פוד"))
+    }
 }

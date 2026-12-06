@@ -250,6 +250,7 @@ fun VoiceAssistantSheet(vm: AppViewModel, systemDialog: Boolean, onClose: () -> 
         if (reply.end) {
             delay(400)
             onClose()
+            reply.open?.let(vm::openVoiceScreen)
         }
         return reply.end
     }

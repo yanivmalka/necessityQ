@@ -36,6 +36,8 @@ describe("voice assistant: requests", () => {
     expect(m).toContain("<said>תוסיף</said>");
     expect(m).toContain("- חלב [missing]");
     expect(m).toContain("(this is the first sentence)");
+    expect(m).toContain("preparing the list");
+    expect(m).toContain("No saved recipes.");
   });
 });
 
@@ -54,6 +56,27 @@ describe("voice assistant: answers", () => {
     expect(a?.reply).toBe("הוספתי עגבניות וביצים.");
     expect(a?.actions.map((x) => `${x.kind}:${x.item.name}`)).toEqual(["add:עגבניות", "remove:מלפפונים"]);
     expect(a?.actions[0].item.amount).toBeNull();
+  });
+
+  it("reads app actions: a known screen, a recipe, a note with its text; drops what does nothing", () => {
+    const base = { name: "", variant: "", amount: 0, unit: "none", category: "OTHER", text: "" };
+    const a = parseVoiceAnswer(JSON.stringify({
+      reply: "בסדר",
+      end: false,
+      actions: [
+        { ...base, kind: "open", text: "PRICES" },
+        { ...base, kind: "open", text: "ACCOUNT_DELETE" },
+        { ...base, kind: "recipe", text: "שקשוקה" },
+        { ...base, kind: "note", name: "חלב", text: "3%" },
+        { ...base, kind: "note", name: "לחם" },
+        { ...base, kind: "quantity", name: "ביצים" },
+        { ...base, kind: "quantity", name: "חלב", amount: 2, unit: "liter" },
+        { ...base, kind: "finish_shopping" },
+      ],
+    }));
+    expect(a?.actions.map((x) => `${x.kind}:${x.item.name}:${x.text ?? ""}`)).toEqual([
+      "quantity:חלב:", "note:חלב:3%", "open::PRICES", "recipe::שקשוקה", "finish_shopping::",
+    ]);
   });
 
   it("nothing usable is null", () => {

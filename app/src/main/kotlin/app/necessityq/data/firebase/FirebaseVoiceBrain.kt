@@ -4,7 +4,7 @@ import app.necessityq.domain.InterpretedItem
 import app.necessityq.domain.VoiceAction
 import app.necessityq.domain.VoiceBrain
 import app.necessityq.domain.VoiceExchange
-import app.necessityq.domain.VoiceListLine
+import app.necessityq.domain.VoiceState
 import app.necessityq.domain.VoiceTurn
 import com.google.firebase.functions.FirebaseFunctions
 import kotlinx.coroutines.tasks.await
@@ -18,14 +18,16 @@ class FirebaseVoiceBrain(private val functions: FirebaseFunctions) : VoiceBrain 
     override suspend fun understand(
         householdId: String,
         sentence: String,
-        list: List<VoiceListLine>,
+        state: VoiceState,
         history: List<VoiceExchange>,
         people: Double,
     ): VoiceTurn? {
         val args = buildMap<String, Any> {
             put("householdId", householdId)
             put("sentence", sentence)
-            put("list", list.map { l ->
+            put("shopping", state.shopping)
+            put("recipes", state.recipes)
+            put("list", state.list.map { l ->
                 buildMap<String, Any> {
                     put("name", l.name)
                     l.amount?.let { put("amount", it) }
@@ -45,11 +47,26 @@ class FirebaseVoiceBrain(private val functions: FirebaseFunctions) : VoiceBrain 
                 "bought" -> VoiceAction.Kind.BOUGHT
                 "remove" -> VoiceAction.Kind.REMOVE
                 "missing" -> VoiceAction.Kind.MISSING
+                "quantity" -> VoiceAction.Kind.QUANTITY
+                "note" -> VoiceAction.Kind.NOTE
+                "favorite" -> VoiceAction.Kind.FAVORITE
+                "start_shopping" -> VoiceAction.Kind.START_SHOPPING
+                "finish_shopping" -> VoiceAction.Kind.FINISH_SHOPPING
+                "clear_bought" -> VoiceAction.Kind.CLEAR_BOUGHT
+                "clear_list" -> VoiceAction.Kind.CLEAR_LIST
+                "open" -> VoiceAction.Kind.OPEN
+                "recipe" -> VoiceAction.Kind.RECIPE
                 else -> return@mapNotNull null
             }
             val item = a["item"] as? Map<*, *> ?: return@mapNotNull null
             val name = (item["name"] as? String)?.trim().orEmpty()
-            if (name.isEmpty()) return@mapNotNull null
+            val text = (a["text"] as? String)?.trim()?.ifEmpty { null }
+            // a product action needs the product; an app action (a screen, a trip) needs none
+            val itemKind = kind in setOf(
+                VoiceAction.Kind.ADD, VoiceAction.Kind.BOUGHT, VoiceAction.Kind.REMOVE, VoiceAction.Kind.MISSING,
+                VoiceAction.Kind.QUANTITY, VoiceAction.Kind.NOTE, VoiceAction.Kind.FAVORITE,
+            )
+            if (itemKind && name.isEmpty()) return@mapNotNull null
             VoiceAction(
                 kind,
                 InterpretedItem(
@@ -59,6 +76,7 @@ class FirebaseVoiceBrain(private val functions: FirebaseFunctions) : VoiceBrain 
                     unit = item["unit"] as? String,
                     category = (item["category"] as? String) ?: "OTHER",
                 ),
+                text,
             )
         }
         return VoiceTurn(actions, (data["reply"] as? String).orEmpty(), data["end"] == true)

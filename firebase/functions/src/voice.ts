@@ -19,7 +19,14 @@ export const MAX_HISTORY = 6;
 export const MAX_REPLY = 400;
 export const MAX_ACTIONS = 15;
 
-export const ACTION_KINDS = ["add", "bought", "remove", "missing"] as const;
+/** Changes to a product. */
+export const ITEM_KINDS = ["add", "bought", "remove", "missing", "quantity", "note", "favorite"] as const;
+/** Actions in the app; the app asks the household before the ones that can't be taken back easily. */
+export const APP_KINDS = ["start_shopping", "finish_shopping", "clear_bought", "clear_list", "open", "recipe"] as const;
+export const ACTION_KINDS = [...ITEM_KINDS, ...APP_KINDS] as const;
+/** Screens the app can open (VoiceScreen in the domain module). */
+export const SCREENS = ["LIST", "MENU", "PRICES", "HOME", "HISTORY", "SETTINGS", "MESSAGES", "HELP", "HOUSEHOLD"] as const;
+export const MAX_RECIPES = 40;
 export type ActionKind = (typeof ACTION_KINDS)[number];
 
 export interface VoiceListLine { name: string; amount: string | null; bought: boolean; missing: boolean }
@@ -31,9 +38,11 @@ export interface VoiceRequest {
   list: VoiceListLine[];
   history: VoiceExchange[];
   people: number | null;
+  shopping: boolean;
+  recipes: string[];
 }
 
-export interface VoiceAction { kind: ActionKind; item: InterpretedItem }
+export interface VoiceAction { kind: ActionKind; item: InterpretedItem; text: string | null }
 export interface VoiceAnswer { actions: VoiceAction[]; reply: string; end: boolean }
 
 const str = (v: unknown, max: number): string => (typeof v === "string" ? v.replace(/\s+/g, " ").trim().slice(0, max) : "");
@@ -59,7 +68,8 @@ export function validateVoiceRequest(data: unknown): VoiceRequest | string {
     return said ? [{ said, answer }] : [];
   });
   const people = typeof d.people === "number" && Number.isFinite(d.people) && d.people > 0 && d.people <= 30 ? d.people : null;
-  return { householdId: d.householdId, sentence, list, history, people };
+  const recipes = (Array.isArray(d.recipes) ? d.recipes : []).map((r) => str(r, 60)).filter(Boolean).slice(0, MAX_RECIPES);
+  return { householdId: d.householdId, sentence, list, history, people, shopping: d.shopping === true, recipes };
 }
 
 export const VOICE_JSON_SCHEMA = {
@@ -78,8 +88,9 @@ export const VOICE_JSON_SCHEMA = {
           amount: { type: "number" },
           unit: { type: "string", enum: [...UNITS, "none"] },
           category: { type: "string", enum: [...CATEGORIES] },
+          text: { type: "string" },
         },
-        required: ["kind", "name", "variant", "amount", "unit", "category"],
+        required: ["kind", "name", "variant", "amount", "unit", "category", "text"],
       },
     },
   },
@@ -93,6 +104,7 @@ const ModelAction = z.object({
   amount: z.number().optional().default(0),
   unit: z.string().optional().default("none"),
   category: z.string().optional().default("OTHER"),
+  text: z.string().optional().default(""),
 });
 
 /** The model's answer (JSON text), checked and cleaned; null when it is not the expected JSON. */
@@ -108,19 +120,37 @@ export function parseVoiceAnswer(json: string | undefined): VoiceAnswer | null {
   const reply = str(data.reply, MAX_REPLY);
   const raw = Array.isArray(data.actions) ? data.actions : [];
   const byKind = new Map<ActionKind, InterpretedItem[]>();
+  const texts = new Map<string, string>();
+  const app: VoiceAction[] = [];
   for (const a of raw) {
     const r = ModelAction.safeParse(a);
     if (!r.success || !(ACTION_KINDS as readonly string[]).includes(r.data.kind)) continue;
     const kind = r.data.kind as ActionKind;
+    const text = str(r.data.text, 120);
+    if ((APP_KINDS as readonly string[]).includes(kind)) {
+      if (kind === "open" && !(SCREENS as readonly string[]).includes(text)) continue;
+      if (kind === "recipe" && !text && !r.data.name.trim()) continue;
+      if (app.some((x) => x.kind === kind && x.text === (text || null))) continue;
+      app.push({ kind, item: { name: str(r.data.name, 60), variant: null, amount: null, unit: null, category: "OTHER" }, text: text || null });
+      continue;
+    }
     const unit = (UNITS as readonly string[]).includes(r.data.unit) ? (r.data.unit as InterpretedItem["unit"]) : null;
     const category = (CATEGORIES as readonly string[]).includes(r.data.category) ? (r.data.category as InterpretedItem["category"]) : "OTHER";
     const item: InterpretedItem = { name: r.data.name, variant: r.data.variant.trim() || null, amount: r.data.amount > 0 ? r.data.amount : null, unit, category };
     byKind.set(kind, [...(byKind.get(kind) ?? []), item]);
+    if (text) texts.set(`${kind}|${r.data.name.trim()}`, text);
   }
   const actions: VoiceAction[] = [];
-  for (const kind of ACTION_KINDS) {
-    for (const item of cleanItems(byKind.get(kind) ?? [])) actions.push({ kind, item });
+  for (const kind of ITEM_KINDS) {
+    for (const item of cleanItems(byKind.get(kind) ?? [])) {
+      // a quantity without an amount, or a note without its text, does nothing
+      const text = texts.get(`${kind}|${item.name}`) ?? null;
+      if (kind === "quantity" && item.amount == null) continue;
+      if (kind === "note" && !text) continue;
+      actions.push({ kind, item, text: kind === "note" ? text : null });
+    }
   }
+  actions.push(...app);
   const end = data.end === true;
   if (!reply && actions.length === 0 && !end) return null;
   return { actions: actions.slice(0, MAX_ACTIONS), reply, end };
@@ -131,7 +161,15 @@ export const VOICE_SYSTEM_PROMPT = `You are the voice assistant of an Israeli ho
 You can change the list with actions:
 - add: put a grocery item on the list. name is the generic product in Hebrew as written on a shopping list ("גבינה צהובה", "חזה עוף"), without brand or package size; variant only for a kind that matters ("5%", "ללא לקטוז"), else ""; amount and unit only when said or clearly implied, else 0 and "none" (units: piece, package, kilogram, gram, liter, milliliter); category: the supermarket section.
 - bought: the household bought a line of the list. remove: take a line off the list. missing: a line is urgently missing at home (the household is notified).
-  For bought, remove and missing, name must be the exact name of a line in the list you are given. When they talk about a group ("כל הירקות", "את כל מה שקשור לשקשוקה"), make one action per matching line.
+- quantity: set the amount of a line (amount and unit as said). note: set a line's note (the note in text, e.g. "3%", "רק של תנובה"). favorite: mark a line as a favourite.
+  For bought, remove, missing, quantity, note and favorite, name must be the exact name of a line in the list you are given. When they talk about a group ("כל הירקות", "את כל מה שקשור לשקשוקה"), make one action per matching line.
+
+And act in the app (name "", amount 0, unit "none", category "OTHER" for these):
+- start_shopping: they are going out to shop or are at the supermarket. finish_shopping: they finished the shopping trip.
+- clear_bought: move the lines already bought off the list. clear_list: empty the whole list. The app asks them to confirm these two and finish_shopping, so only use them when clearly asked.
+- open: show a screen; text is one of LIST, MENU (recipes and meals), PRICES, HOME, HISTORY (past purchases), SETTINGS, MESSAGES (צ'אט פוד), HELP, HOUSEHOLD (family and sharing).
+- recipe: put the ingredients of a saved recipe on the list; text is the recipe's exact name from the saved recipes you are given. For a dish that is not saved, add its basic products instead.
+You can't do anything else: not change settings, accounts, members or prices, not send messages, not buy or pay. Say so kindly if asked.
 
 How to answer:
 - reply: one or two short, warm, natural Hebrew sentences to be spoken aloud. No lists with symbols, no emoji, no markdown. Say what you did ("הוספתי עגבניות, ביצים ובצל לשקשוקה"). Address the person without assuming gender (prefer plural or neutral forms).
@@ -151,7 +189,9 @@ export function voiceUserMessage(req: VoiceRequest): string {
   const history = req.history.length === 0
     ? "(this is the first sentence)"
     : req.history.map((h) => `They said: ${h.said}\nYou answered: ${h.answer}`).join("\n");
-  return `${people}The shopping list now:\n<list>\n${list}\n</list>\n\nThe conversation so far:\n<conversation>\n${history}\n</conversation>\n\nWhat they said now:\n<said>${req.sentence}</said>`;
+  const mode = req.shopping ? "They are now shopping (in the supermarket).\n" : "They are now preparing the list (not shopping).\n";
+  const recipes = req.recipes.length === 0 ? "No saved recipes." : `Saved recipes: ${req.recipes.join(", ")}.`;
+  return `${people}${mode}${recipes}\n\nThe shopping list now:\n<list>\n${list}\n</list>\n\nThe conversation so far:\n<conversation>\n${history}\n</conversation>\n\nWhat they said now:\n<said>${req.sentence}</said>`;
 }
 
 /** Asks Gemini. Throws on API errors; null when nothing usable came back. */
