@@ -121,6 +121,32 @@ class ScanTest {
         assertEquals("רמי לוי תלפיות", BranchLocator.storeName(branch("x", null, null, name = "תלפיות")))
         assertEquals("רמי לוי - גבעת שאול", BranchLocator.storeName(branch("x", null, null, name = "רמי לוי - גבעת שאול")))
     }
+
+    // #131: a code that is in no price file came back as a bare "not found"
+    @Test fun `a code in no price file says what was searched and what the product is`() {
+        val loaded = mapOf("a" to prices("a", cottage5, product("7290004127336", "קוטג' 3% 250 גרם", 5.9, brand = "תנובה")))
+        val missing = Scan.lookup("7290000066318", "a", loaded, emptyList(), emptyList(), emptyMap())!!
+        assertFalse(missing.found)
+        assertEquals(listOf(SearchedBranch("a", 2)), missing.searched)
+
+        val external = OpenFoodFacts.parse(
+            """{"code":"7290000066318","status":1,"product":{"product_name":"Cottage","product_name_he":"קוטג' 9% 250 גרם","brands":"שטראוס, יטבתה","quantity":"250 g"}}"""
+        )!!
+        assertEquals(ExternalProduct("קוטג' 9% 250 גרם", "שטראוס", "250 g"), external)
+        val completed = missing.withExternal(external, loaded)
+        assertEquals("קוטג' 9%", completed.identity!!.displayName)
+        // nothing of the same kind at 9% here, but the result is not empty-handed: its name is known
+        assertTrue(completed.similar.isEmpty())
+
+        val plain = missing.withExternal(ExternalProduct("קוטג'", "שטראוס"), loaded)
+        assertEquals(listOf("7290004127336", "7290004127329"), plain.similar.map { it.code })
+    }
+
+    @Test fun `an unknown code in the open database is no product`() {
+        assertNull(OpenFoodFacts.parse("""{"code":"1","status":0,"status_verbose":"product not found"}"""))
+        assertNull(OpenFoodFacts.parse("""{"status":1,"product":{"product_name":""}}"""))
+        assertNull(OpenFoodFacts.parse("not json"))
+    }
 }
 
 class QuantityUnitSwitchTest {

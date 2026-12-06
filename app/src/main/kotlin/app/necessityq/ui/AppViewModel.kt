@@ -47,6 +47,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import app.necessityq.domain.withExternal
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
@@ -2328,7 +2329,9 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     private suspend fun lookupScan(raw: String): app.necessityq.domain.ScanResult? {
-        val loaded = followedPrices()
+        followedPrices()
+        // every branch whose prices are on the device: the followed ones, the one we stand in, any loaded before (#131)
+        val loaded = branchPrices.value
         val snap = snapshot.value
         val branchId = primaryBranch.value?.id
         return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
@@ -2357,6 +2360,16 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
             runCatching { lookupScan(raw) }
                 .onSuccess { found ->
                     scanResult.value = found
+                    // in no price file: what the product is, from the open product database, and the same kind of
+                    // product at the branch (a scan never ends with nothing, #131)
+                    if (found != null && !found.found) {
+                        app.necessityq.platform.ProductLookup.byBarcode(found.code)?.let { external ->
+                            val completed = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                                found.withExternal(external, branchPrices.value)
+                            }
+                            if (scanResult.value?.code == found.code) scanResult.value = completed
+                        }
+                    }
                     // in the shop a scan is "into the cart": the product that is on the list is marked at once
                     // (the sheet that opens says so, and takes it back)
                     if (found != null && mode.value == ListMode.SHOP && found.line?.status == LineStatus.NEEDED) scanCheckOff(found)
