@@ -37,6 +37,8 @@ class AppContainer(context: Context) {
     val chatPush: app.necessityq.data.firebase.ChatPush?
     /** Reads quick-add text the app did not understand (Gemini, through a cloud function); null in single-device mode. */
     val interpreter: app.necessityq.domain.ItemInterpreter?
+    /** The voice assistant's understanding of what the phone could not follow (Gemini); null in single-device mode. */
+    val voiceBrain: app.necessityq.domain.VoiceBrain?
     /** Reads a photo of a receipt (Gemini, through a cloud function); null in single-device mode. */
     val receiptReader: app.necessityq.domain.ReceiptReader?
     /** Estimates the first-list survey's amounts from the ages at home (Gemini, through a cloud function); null in single-device mode. */
@@ -60,6 +62,9 @@ class AppContainer(context: Context) {
             )
             chatPush = app.necessityq.data.firebase.ChatPush(db, com.google.firebase.functions.FirebaseFunctions.getInstance(firebase, "me-west1"))
             interpreter = app.necessityq.data.firebase.FirebaseItemInterpreter(
+                com.google.firebase.functions.FirebaseFunctions.getInstance(firebase, "me-west1"),
+            )
+            voiceBrain = app.necessityq.data.firebase.FirebaseVoiceBrain(
                 com.google.firebase.functions.FirebaseFunctions.getInstance(firebase, "me-west1"),
             )
             receiptReader = app.necessityq.data.firebase.FirebaseReceiptReader(
@@ -95,6 +100,7 @@ class AppContainer(context: Context) {
             nutrition = app.necessityq.domain.NoNutritionRepository()
             chatPush = null
             interpreter = null
+            voiceBrain = null
             receiptReader = null
             estimator = null
             suggester = null

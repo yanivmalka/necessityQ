@@ -54,4 +54,50 @@ class VoiceCommandTest {
         assertEquals(listOf("1", "2"), r.lines.map { it.id })
         assertEquals(listOf("שוקולד"), r.notFound)
     }
+
+    @Test
+    fun `questions and short commands`() {
+        assertEquals(VoiceCommand.ReadList, VoiceCommands.parse("מה ברשימה?"))
+        assertEquals(VoiceCommand.ReadList, VoiceCommands.parse("בבקשה מה צריך לקנות"))
+        assertEquals(VoiceCommand.Has(listOf("חלב")), VoiceCommands.parse("יש חלב ברשימה?"))
+        assertEquals(VoiceCommand.Undo, VoiceCommands.parse("תבטל"))
+        assertEquals(VoiceCommand.End, VoiceCommands.parse("זהו, תודה"))
+        assertEquals(VoiceCommand.Yes, VoiceCommands.parse("כן בבקשה"))
+        assertEquals(VoiceCommand.No, VoiceCommands.parse("לא צריך"))
+        assertEquals(VoiceCommand.Help, VoiceCommands.parse("מה אפשר להגיד?"))
+    }
+
+    @Test
+    fun `a question the list cannot answer is left to the assistant`() {
+        assertNull(VoiceCommands.parse("מה להכין לארוחת ערב?"))
+        assertNull(VoiceCommands.parse("כמה עולה חלב"))
+        assertNull(VoiceCommands.parse("יש לי חלב בבית"))
+    }
+
+    @Test
+    fun `the sentence before counts`() {
+        val bought = VoiceCommands.parse("קניתי חלב")
+        assertEquals(VoiceCommand.Bought(listOf("לחם")), VoiceCommands.parse("וגם לחם", bought))
+        assertEquals(VoiceCommand.Bought(listOf("עגבניות")), VoiceCommands.parse("ועגבניות", bought))
+        val added = VoiceCommands.parse("תוסיף ביצים")
+        assertEquals(VoiceCommand.Remove(listOf("ביצים")), VoiceCommands.parse("תמחק את זה", added))
+        // without a sentence before, the same words are an add
+        assertEquals(VoiceCommand.Add(listOf("לחם")), VoiceCommands.parse("וגם לחם"))
+    }
+
+    @Test
+    fun `acting in the app`() {
+        assertEquals(VoiceCommand.SetQuantity("חלב", "3 ליטר"), VoiceCommands.parse("תשנה את החלב ל-3 ליטר"))
+        assertEquals(VoiceCommand.SetQuantity("ביצים", "שתיים"), VoiceCommands.parse("תעדכן ביצים לשתיים"))
+        assertEquals(VoiceCommand.Favorite(listOf("קוטג'")), VoiceCommands.parse("תסמן קוטג' כמועדף"))
+        assertEquals(VoiceCommand.AddRecipe("שקשוקה"), VoiceCommands.parse("תוסיף את המתכון של שקשוקה"))
+        assertEquals(VoiceCommand.StartShopping, VoiceCommands.parse("יוצאים לקנות"))
+        assertEquals(VoiceCommand.FinishShopping, VoiceCommands.parse("סיימתי לקנות"))
+        assertEquals(VoiceCommand.ClearBought, VoiceCommands.parse("תנקה את מה שנקנה"))
+        assertEquals(VoiceCommand.ClearList, VoiceCommands.parse("תמחק את כל הרשימה"))
+        assertEquals(VoiceCommand.WeekList, VoiceCommands.parse("תבנה רשימה לשבוע"))
+        assertEquals(VoiceCommand.Open(VoiceScreen.PRICES), VoiceCommands.parse("תפתח את המחירים"))
+        assertEquals(VoiceCommand.Open(VoiceScreen.SETTINGS), VoiceCommands.parse("לך להגדרות"))
+        assertEquals(VoiceCommand.Open(VoiceScreen.MESSAGES), VoiceCommands.parse("תפתח את הצ'אט פוד"))
+    }
 }

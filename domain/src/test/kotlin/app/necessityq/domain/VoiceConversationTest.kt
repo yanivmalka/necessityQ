@@ -1,0 +1,259 @@
+package app.necessityq.domain
+
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class VoiceConversationTest {
+    /** The list in memory, changed the way the app changes it. */
+    private class FakeList(vararg names: String) : VoiceListOps {
+        val lines = names.mapIndexed { i, n -> line("$i", n) }.toMutableList()
+        private var next = 100
+
+        override fun lines() = lines.toList()
+        override fun known() = emptyList<ItemIdentity>()
+        override suspend fun addText(text: String): String? {
+            val parsed = QuickEntryParser.parse(text) ?: return null
+            put(parsed.item, parsed.quantity)
+            return parsed.item.displayName
+        }
+        override suspend fun addItem(item: ProposedItem): String { put(item.identity, item.quantity); return item.identity.displayName }
+        private fun put(identity: ItemIdentity, quantity: Quantity?) {
+            val i = lines.indexOfFirst { it.itemId == identity.id && it.status == LineStatus.NEEDED }
+            if (i >= 0) lines[i] = lines[i].copy(quantity = quantity) else lines += line("${next++}", identity.displayName).copy(quantity = quantity)
+        }
+        private fun set(line: ListLine, change: (ListLine) -> ListLine) { val i = lines.indexOfFirst { it.id == line.id }; lines[i] = change(lines[i]) }
+        override suspend fun bought(line: ListLine) = set(line) { it.copy(status = LineStatus.BOUGHT) }
+        override suspend fun remove(line: ListLine) = set(line) { it.copy(status = LineStatus.REMOVED) }
+        override suspend fun missing(line: ListLine, missing: Boolean) = set(line) { it.copy(missing = missing) }
+        override suspend fun reopen(line: ListLine) = set(line) { it.copy(status = LineStatus.NEEDED) }
+        override suspend fun restore(line: ListLine) = set(line) { it.copy(status = line.status) }
+        override suspend fun unAdd(itemId: String, before: ListLine?) {
+            if (before == null) lines.removeAll { it.itemId == itemId && it.status == LineStatus.NEEDED }
+            else set(before) { it.copy(quantity = before.quantity) }
+        }
+
+        override suspend fun setQuantity(line: ListLine, quantity: Quantity?) = set(line) { it.copy(quantity = quantity) }
+        override suspend fun setNote(line: ListLine, note: String?) = set(line) { it.copy(note = note) }
+        val favs = mutableSetOf<String>()
+        override fun favorites() = favs.toSet()
+        override suspend fun setFavorite(itemId: String, on: Boolean) { if (on) favs += itemId else favs -= itemId }
+        var shop = false
+        override fun shopping() = shop
+        override suspend fun setShopping(on: Boolean) { shop = on }
+        var finished = 0
+        override suspend fun finishShopping(): String { finished++; shop = false; return "נקנו 2" }
+        override suspend fun clearBought(): List<ListLine> = lines.filter { it.status == LineStatus.BOUGHT }.onEach { remove(it) }
+        override suspend fun clearList(): List<ListLine> = lines.filter { it.status != LineStatus.REMOVED }.onEach { remove(it) }
+        var dishes = listOf<Dish>()
+        val recipeLog = mutableListOf<String>()
+        override fun recipes() = dishes
+        override suspend fun addRecipe(dish: Dish) { recipeLog += "+${dish.name}" }
+        override suspend fun removeRecipe(dish: Dish) { recipeLog += "-${dish.name}" }
+        var due = listOf<ProposedItem>()
+        override fun dueItems() = due
+
+        fun status(name: String) = lines.single { it.displayName == name }.status
+        fun open() = lines.filter { it.status == LineStatus.NEEDED }.map { it.displayName }
+
+        companion object {
+            fun line(id: String, text: String): ListLine {
+                val identity = ItemIdentity.fromText(text)
+                return ListLine(
+                    id = id, itemId = identity.id, name = identity.name, variant = identity.variant, category = identity.category,
+                    quantity = null, note = null, status = LineStatus.NEEDED, source = LineSource.MANUAL, addedBy = "u",
+                    addedAtMillis = 0, updatedAtMillis = 0,
+                )
+            }
+        }
+    }
+
+    /** A model that answers from a table, and remembers what it was asked. */
+    private class FakeBrain(private val answers: Map<String, VoiceTurn?>) : VoiceBrain {
+        val asked = mutableListOf<Pair<String, List<VoiceExchange>>>()
+        override suspend fun understand(householdId: String, sentence: String, state: VoiceState, history: List<VoiceExchange>, people: Double): VoiceTurn? {
+            asked += sentence to history
+            return answers[sentence]
+        }
+    }
+
+    private fun item(name: String, category: String = "OTHER") = InterpretedItem(name, null, null, null, category)
+
+    @Test
+    fun `adds, follows on, and undoes`() = runBlocking {
+        val list = FakeList()
+        val talk = VoiceConversation("h", list, brain = null)
+        assertEquals("הוספתי חלב ולחם.", talk.respond("תוסיף חלב ולחם").text)
+        talk.respond("וגם ביצים")
+        assertEquals(listOf("חלב", "לחם", "ביצים"), list.open())
+        assertEquals(VoiceReplies.UNDONE, talk.respond("תבטל").text)
+        assertEquals(listOf("חלב", "לחם"), list.open())
+        talk.respond("תבטל")
+        assertTrue(list.open().isEmpty())
+        assertEquals(VoiceReplies.NOTHING_TO_UNDO, talk.respond("תבטל").text)
+    }
+
+    @Test
+    fun `asks before adding what is not on the list`() = runBlocking {
+        val list = FakeList("חלב")
+        val talk = VoiceConversation("h", list, brain = null)
+        assertEquals("כן, חלב ברשימה. לחם לא ברשימה. להוסיף?", talk.respond("יש חלב ולחם ברשימה?").text)
+        assertEquals("הוספתי לחם.", talk.respond("כן").text)
+        assertEquals(listOf("חלב", "לחם"), list.open())
+        // a "yes" with nothing offered adds nothing
+        assertEquals(VoiceReplies.WHAT_ELSE, talk.respond("כן").text)
+    }
+
+    @Test
+    fun `bought and it`() = runBlocking {
+        val list = FakeList("חלב", "לחם", "עגבניות")
+        val talk = VoiceConversation("h", list, brain = null)
+        talk.respond("קניתי חלב")
+        talk.respond("ועגבניות")
+        assertEquals(LineStatus.BOUGHT, list.status("חלב"))
+        assertEquals(LineStatus.BOUGHT, list.status("עגבניות"))
+        assertEquals("ברשימה פריט אחד: לחם.", talk.respond("מה ברשימה?").text)
+        talk.respond("תבטל")
+        assertEquals(LineStatus.NEEDED, list.status("עגבניות"))
+        assertEquals(LineStatus.BOUGHT, list.status("חלב"))
+    }
+
+    @Test
+    fun `the model is asked only what the phone did not follow, with the conversation so far`() = runBlocking {
+        val list = FakeList("חלב")
+        val brain = FakeBrain(mapOf(
+            "מה צריך לשקשוקה?" to VoiceTurn(
+                listOf(VoiceAction(VoiceAction.Kind.ADD, item("עגבניות", "PRODUCE")), VoiceAction(VoiceAction.Kind.ADD, item("ביצים", "DAIRY"))),
+                "לשקשוקה הוספתי עגבניות וביצים.", end = false,
+            ),
+        ))
+        val talk = VoiceConversation("h", list, brain)
+        talk.respond("תוסיף לחם")
+        assertTrue(brain.asked.isEmpty())
+        assertEquals("לשקשוקה הוספתי עגבניות וביצים.", talk.respond("מה צריך לשקשוקה?").text)
+        assertEquals(listOf("חלב", "לחם", "עגבניות", "ביצים"), list.open())
+        assertEquals(listOf(VoiceExchange("תוסיף לחם", "הוספתי לחם.")), brain.asked.single().second)
+        // the model's adds are undone like any other
+        talk.respond("תבטל")
+        assertEquals(listOf("חלב", "לחם"), list.open())
+    }
+
+    @Test
+    fun `what the model names but is not on the list is said`() = runBlocking {
+        val list = FakeList("חלב", "מלפפונים")
+        val brain = FakeBrain(mapOf(
+            "תוריד את כל הירקות" to VoiceTurn(
+                listOf(VoiceAction(VoiceAction.Kind.REMOVE, item("מלפפונים")), VoiceAction(VoiceAction.Kind.REMOVE, item("גזר"))),
+                "הסרתי את הירקות.", end = false,
+            ),
+        ))
+        val reply = VoiceConversation("h", list, brain).respond("תוריד את כל הירקות")
+        assertEquals("הסרתי את הירקות. לא מצאתי ברשימה את גזר.", reply.text)
+        assertEquals(LineStatus.REMOVED, list.status("מלפפונים"))
+    }
+
+    @Test
+    fun `without the model, a command is still carried out and an unclear sentence is said so`() = runBlocking {
+        val list = FakeList()
+        val offline = FakeBrain(emptyMap())
+        val talk = VoiceConversation("h", list, offline)
+        assertEquals(VoiceReplies.NOT_AVAILABLE, talk.respond("מה להכין לארוחת ערב?").text)
+        assertEquals(VoiceReplies.NOT_UNDERSTOOD, VoiceConversation("h", list, brain = null).respond("מה להכין לארוחת ערב?").text)
+    }
+
+    @Test
+    fun `goodbye ends the conversation`() = runBlocking {
+        val reply = VoiceConversation("h", FakeList(), brain = null).respond("זהו תודה")
+        assertTrue(reply.end)
+        assertFalse(VoiceConversation("h", FakeList(), brain = null).respond("תוסיף חלב").end)
+    }
+
+    @Test
+    fun `amounts are read as words`() {
+        val milk = FakeList.line("1", "חלב").copy(quantity = Quantity(2.0, QuantityUnit.LITER))
+        val eggs = FakeList.line("2", "ביצים").copy(quantity = Quantity.pieces(12))
+        val bread = FakeList.line("3", "לחם").copy(missing = true)
+        assertEquals("ברשימה 3 פריטים: חסר בדחיפות לחם, ועוד 2 ליטר חלב ו12 ביצים.", VoiceReplies.list(listOf(milk, eggs, bread)))
+    }
+
+    @Test
+    fun `changes an amount, and undo puts it back`() = runBlocking {
+        val list = FakeList("חלב")
+        val talk = VoiceConversation("h", list, brain = null)
+        assertEquals("עדכנתי: חלב, 3 ליטר.", talk.respond("תשנה את החלב ל-3 ליטר").text)
+        assertEquals(Quantity(3.0, QuantityUnit.LITER), list.lines.single().quantity)
+        talk.respond("תבטל")
+        assertEquals(null, list.lines.single().quantity)
+    }
+
+    @Test
+    fun `asks before what can't be taken back easily`() = runBlocking {
+        val list = FakeList("חלב", "לחם")
+        val talk = VoiceConversation("h", list, brain = null)
+        assertEquals("למחוק את כל 2 הפריטים ברשימה? הם יעברו לסל המחזור.", talk.respond("תמחק את כל הרשימה").text)
+        assertEquals(listOf("חלב", "לחם"), list.open())
+        assertEquals(VoiceReplies.OK_NOT_DONE, talk.respond("לא").text)
+        assertEquals(listOf("חלב", "לחם"), list.open())
+        talk.respond("תנקה את הרשימה")
+        talk.respond("כן")
+        assertTrue(list.open().isEmpty())
+        talk.respond("תבטל")
+        assertEquals(listOf("חלב", "לחם"), list.open())
+    }
+
+    @Test
+    fun `a trip starts at once and ends after a yes`() = runBlocking {
+        val list = FakeList("חלב")
+        val talk = VoiceConversation("h", list, brain = null)
+        assertEquals(VoiceReplies.NOT_SHOPPING, talk.respond("סיימתי לקנות").text)
+        assertEquals(VoiceReplies.SHOPPING, talk.respond("יוצאים לקנות").text)
+        assertTrue(list.shop)
+        talk.respond("קניתי חלב")
+        assertEquals("לסיים את הקנייה? פריט אחד נקנה.", talk.respond("סיימתי לקנות").text)
+        assertEquals(0, list.finished)
+        talk.respond("כן")
+        assertEquals(1, list.finished)
+    }
+
+    @Test
+    fun `favourites, a saved recipe and a screen`() = runBlocking {
+        val list = FakeList("קוטג'")
+        list.dishes = listOf(Dish(id = "d1", name = "שקשוקה", ingredients = listOf("4 עגבניות")))
+        val talk = VoiceConversation("h", list, brain = null)
+        assertEquals("סימנתי כמועדף: קוטג'.", talk.respond("תסמן קוטג' כמועדף").text)
+        assertEquals(setOf(list.lines.single().itemId), list.favs)
+        assertEquals(VoiceReplies.recipe("שקשוקה"), talk.respond("תוסיף את המצרכים לשקשוקה").text)
+        talk.respond("תבטל")
+        assertEquals(listOf("+שקשוקה", "-שקשוקה"), list.recipeLog)
+        val open = talk.respond("תפתח את המחירים")
+        assertEquals(VoiceScreen.PRICES, open.open)
+        assertTrue(open.end)
+    }
+
+    @Test
+    fun `the weekly list is offered, then added`() = runBlocking {
+        val list = FakeList("חלב")
+        list.due = listOf(ProposedItem(ItemIdentity.fromText("חלב"), null), ProposedItem(ItemIdentity.fromText("ביצים"), Quantity.pieces(12)))
+        val talk = VoiceConversation("h", list, brain = null)
+        assertEquals("לפי הקצב שלכם, עד הקנייה הבאה כנראה ייגמרו ביצים. להוסיף?", talk.respond("תבנה רשימה לשבוע").text)
+        talk.respond("כן")
+        assertEquals(listOf("חלב", "ביצים"), list.open())
+    }
+
+    @Test
+    fun `the model's app actions - a destructive one is asked first, a note is set`() = runBlocking {
+        val list = FakeList("חלב")
+        val brain = FakeBrain(mapOf(
+            "תעיף הכל" to VoiceTurn(listOf(VoiceAction(VoiceAction.Kind.CLEAR_LIST, item(""))), "מחקתי הכול.", end = false),
+            "שיהיה לחלב הערה שלוש אחוז" to VoiceTurn(listOf(VoiceAction(VoiceAction.Kind.NOTE, item("חלב"), "3%")), "הוספתי הערה לחלב.", end = false),
+        ))
+        val talk = VoiceConversation("h", list, brain)
+        assertEquals(VoiceReplies.confirmClearList(1), talk.respond("תעיף הכל").text)
+        assertEquals(listOf("חלב"), list.open())
+        talk.respond("לא")
+        talk.respond("שיהיה לחלב הערה שלוש אחוז")
+        assertEquals("3%", list.lines.single().note)
+    }
+}

@@ -11,6 +11,16 @@
     <!-- צ'אט פוד: a tag or quote vibrates too -->
     <uses-permission android:name="android.permission.VIBRATE" />
 
+    <!-- the voice assistant listens and speaks through the phone's own services; Android 11+ hides them unless named -->
+    <queries>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+    </queries>
+
     <application
         android:name=".NecessityApp"
         android:allowBackup="true"

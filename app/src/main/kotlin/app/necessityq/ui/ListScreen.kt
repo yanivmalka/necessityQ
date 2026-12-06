@@ -248,7 +248,16 @@ fun ListScreen(
     var showFinish by remember { mutableStateOf(false) }
     var showBin by remember { mutableStateOf(false) }
     val scan = rememberBarcodeScan(vm) { vm.onScanned(it) }
-    val listen = rememberVoiceAssistant(vm::voiceCommand)
+    // the voice assistant: listens in the app with the microphone permission, or through the system's dialog without it
+    var voiceOpen by remember { mutableStateOf<Boolean?>(null) } // null = closed; true = by the system dialog
+    val voiceContext = androidx.compose.ui.platform.LocalContext.current
+    val micForVoice = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> voiceOpen = !granted }
+    val listen: () -> Unit = {
+        val granted = androidx.core.content.ContextCompat.checkSelfPermission(voiceContext, Manifest.permission.RECORD_AUDIO) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (granted) voiceOpen = false else micForVoice.launch(Manifest.permission.RECORD_AUDIO)
+    }
+    voiceOpen?.let { systemDialog -> VoiceAssistantSheet(vm, systemDialog = systemDialog, onClose = { voiceOpen = null }) }
     var showStoreDialog by remember { mutableStateOf(false) }
     var addOpen by remember { mutableStateOf(false) }
     val shopping = mode == ListMode.SHOP
@@ -2469,7 +2478,7 @@ private fun QuickAddField(
                         Modifier.size(40.dp).clip(NqShapes.Panel).background(MaterialTheme.colorScheme.primaryContainer),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(Icons.Default.Mic, contentDescription = "עוזר קולי: אפשר להגיד \"תוסיף חלב\"", tint = MaterialTheme.colorScheme.primary)
+                        Icon(Icons.Default.Mic, contentDescription = "עוזר קולי: אפשר לדבר איתו, למשל \"תוסיף חלב\"", tint = MaterialTheme.colorScheme.primary)
                     }
                 }
                 IconButton(onClick = onScan) {

@@ -800,7 +800,7 @@ private enum class AppPermission(val label: String, val hint: String, val permis
     ),
     MICROPHONE(
         "מיקרופון",
-        "הקלטת הודעות קוליות בצ'אט פוד.",
+        "הקלטת הודעות קוליות בצ'אט פוד, ודיבור עם העוזר הקולי.",
         listOf(android.Manifest.permission.RECORD_AUDIO),
     ),
     ;

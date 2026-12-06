@@ -1,0 +1,596 @@
+package app.necessityq.domain
+
+/** One exchange of a voice conversation: what was said, and what the assistant answered. */
+data class VoiceExchange(val said: String, val answer: String)
+
+/** A line of the list as the model is told about it (names and amounts only, nothing about who). */
+data class VoiceListLine(val name: String, val amount: String?, val bought: Boolean, val missing: Boolean)
+
+/** What the model is told about the app now: the list, whether a trip is on, and the saved recipes' names. */
+data class VoiceState(val list: List<VoiceListLine>, val shopping: Boolean, val recipes: List<String>)
+
+/**
+ * One thing the model asked to do (functions/src/voice.ts). For the list kinds, [item] names the product (for
+ * bought / remove / missing / quantity / note / favorite, a line of the list); [text] is the note, the screen
+ * ([VoiceScreen] name) or the recipe's name.
+ */
+data class VoiceAction(val kind: Kind, val item: InterpretedItem, val text: String? = null) {
+    enum class Kind {
+        ADD, BOUGHT, REMOVE, MISSING, QUANTITY, NOTE, FAVORITE,
+        START_SHOPPING, FINISH_SHOPPING, CLEAR_BOUGHT, CLEAR_LIST, OPEN, RECIPE,
+    }
+}
+
+/** The model's answer to one sentence: what to do, what to say back, and whether the conversation is over. */
+data class VoiceTurn(val actions: List<VoiceAction>, val reply: String, val end: Boolean)
+
+/**
+ * Port: the assistant's understanding of what the phone's own reading can't follow ("מה צריך לשקשוקה?", "תוריד את
+ * כל הירקות", "מה להכין לארוחת ערב?"): Gemini, through a cloud function. Null = could not ask (offline, the limit).
+ */
+interface VoiceBrain {
+    suspend fun understand(
+        householdId: String,
+        sentence: String,
+        state: VoiceState,
+        history: List<VoiceExchange>,
+        people: Double,
+    ): VoiceTurn?
+}
+
+/**
+ * What the assistant may do in the app: the app's own operations, so a voice change is the same as a touch one (and
+ * reaches the household, the undo and the recycle bin the same way). Nothing here touches the account, the household's
+ * members or the settings: those stay by hand.
+ */
+interface VoiceListOps {
+    /** The list as it is now. */
+    fun lines(): List<ListLine>
+    /** Items the household has bought before (to tell a known product from words that need reading). */
+    fun known(): Collection<ItemIdentity>
+    /** Adds [text] as typed in the quick-add box; the line's display name, or null when nothing was read. */
+    suspend fun addText(text: String): String?
+    suspend fun addItem(item: ProposedItem): String
+    suspend fun bought(line: ListLine)
+    suspend fun remove(line: ListLine)
+    suspend fun missing(line: ListLine, missing: Boolean)
+    suspend fun reopen(line: ListLine)
+    suspend fun restore(line: ListLine)
+    /** Takes back an add: the line of [itemId] goes, or back to the amount it had ([before]). */
+    suspend fun unAdd(itemId: String, before: ListLine?)
+
+    suspend fun setQuantity(line: ListLine, quantity: Quantity?) {}
+    suspend fun setNote(line: ListLine, note: String?) {}
+    fun favorites(): Set<String> = emptySet()
+    suspend fun setFavorite(itemId: String, on: Boolean) {}
+    /** True while shopping ("בקנייה"), false while preparing the list. */
+    fun shopping(): Boolean = false
+    suspend fun setShopping(on: Boolean) {}
+    /** "סיום קנייה", as the button does it; what happened, in one sentence. */
+    suspend fun finishShopping(): String = ""
+    /** Moves what was bought to the recycle bin; the lines moved. */
+    suspend fun clearBought(): List<ListLine> = emptyList()
+    /** Moves the whole list to the recycle bin; the lines moved. */
+    suspend fun clearList(): List<ListLine> = emptyList()
+    fun recipes(): List<Dish> = emptyList()
+    suspend fun addRecipe(dish: Dish) {}
+    suspend fun removeRecipe(dish: Dish) {}
+    /** What is about to run out by the household's own rhythm ("בניית רשימה לשבוע"). */
+    fun dueItems(): List<ProposedItem> = emptyList()
+}
+
+/**
+ * What the assistant answers: [text] is shown and spoken; [end] closes the conversation after it is said, and
+ * [open] is the screen to show then.
+ */
+data class VoiceReply(val text: String, val end: Boolean = false, val canUndo: Boolean = false, val open: VoiceScreen? = null)
+
+/**
+ * A conversation with the voice assistant: it remembers what was said ("וגם לחם", "תמחק את זה"), asks before adding
+ * what is not on the list ("יש חלב ברשימה?" → "לא. להוסיף?" → "כן"), acts in the app (amounts, notes, favourites, a
+ * recipe, the weekly list, a trip, opening a screen), asks before what can't be taken back easily ("לסיים את
+ * הקנייה?"), takes back its own changes ("תבטל"), and asks the model ([VoiceBrain]) only about what the phone could
+ * not understand by itself ([VoiceCommands]).
+ */
+class VoiceConversation(
+    private val householdId: String,
+    private val ops: VoiceListOps,
+    private val brain: VoiceBrain?,
+    private val people: () -> Double = { 0.0 },
+) {
+    private val history = ArrayDeque<VoiceExchange>()
+    private var previous: VoiceCommand? = null
+    /** What the assistant asked about ("להוסיף?", "בטוח?"), waiting for yes or no. */
+    private var pending: Pending? = null
+    private val undoSteps = ArrayDeque<List<Step>>()
+
+    private sealed interface Pending {
+        data class AddNames(val names: List<String>) : Pending
+        data class AddItems(val items: List<ProposedItem>) : Pending
+        /** A command that is carried out only after a yes. */
+        data class Confirm(val command: VoiceCommand) : Pending
+    }
+
+    /** One change, with what takes it back. */
+    private sealed interface Step {
+        data class Added(val itemId: String, val before: ListLine?) : Step
+        data class Bought(val line: ListLine) : Step
+        data class Removed(val line: ListLine) : Step
+        data class Missing(val line: ListLine) : Step
+        data class Changed(val before: ListLine) : Step
+        data class Favorite(val itemId: String, val was: Boolean) : Step
+        data class Shopping(val was: Boolean) : Step
+        data class Recipe(val dish: Dish) : Step
+    }
+
+    val canUndo: Boolean get() = undoSteps.isNotEmpty()
+    val exchanges: List<VoiceExchange> get() = history.toList()
+
+    /** The answer to [sentence]; the app changes before it returns. */
+    suspend fun respond(sentence: String): VoiceReply {
+        val reply = answer(sentence.trim())
+        history.addLast(VoiceExchange(sentence.trim(), reply.text))
+        while (history.size > HISTORY) history.removeFirst()
+        return reply.copy(canUndo = canUndo)
+    }
+
+    private suspend fun answer(sentence: String): VoiceReply {
+        if (sentence.isBlank()) return VoiceReply(VoiceReplies.NOT_UNDERSTOOD)
+        val asked = pending
+        pending = null
+        val command = VoiceCommands.parse(sentence, previous)
+            ?: if (asked != null && HebrewText.matchKey(sentence) in bareYes) VoiceCommand.Yes else null
+
+        when (command) {
+            VoiceCommand.Yes -> return when (asked) {
+                is Pending.AddNames -> add(VoiceCommand.Add(asked.names))
+                is Pending.AddItems -> addItems(asked.items, VoiceReplies::added)
+                is Pending.Confirm -> confirmed(asked.command)
+                null -> VoiceReply(VoiceReplies.WHAT_ELSE)
+            }
+            VoiceCommand.No -> return VoiceReply(if (asked != null) VoiceReplies.OK_NOT_DONE else VoiceReplies.WHAT_ELSE)
+            VoiceCommand.End -> return VoiceReply(VoiceReplies.BYE, end = true)
+            VoiceCommand.Help -> return VoiceReply(VoiceReplies.HELP)
+            VoiceCommand.Undo -> return undo()
+            VoiceCommand.ReadList -> return VoiceReply(VoiceReplies.list(ops.lines()))
+            is VoiceCommand.Has -> {
+                previous = command
+                val r = VoiceCommands.resolve(command.names, ops.lines().filter { it.status != LineStatus.REMOVED })
+                if (r.notFound.isNotEmpty()) pending = Pending.AddNames(r.notFound)
+                return VoiceReply(VoiceReplies.has(r.lines, r.notFound))
+            }
+            is VoiceCommand.Open -> return VoiceReply(VoiceReplies.opening(command.screen), end = true, open = command.screen)
+            VoiceCommand.StartShopping -> return startShopping()
+            VoiceCommand.FinishShopping, VoiceCommand.ClearBought, VoiceCommand.ClearList -> return askFirst(command)
+            VoiceCommand.WeekList -> return weekList()
+            is VoiceCommand.SetQuantity -> setQuantity(command)?.let { return it }
+            is VoiceCommand.Favorite -> favorite(command.names)?.let { return it }
+            is VoiceCommand.AddRecipe -> recipe(command.name)?.let { return it }
+            else -> Unit
+        }
+
+        // the model is asked when the phone did not follow, heard words that are not a product it knows,
+        // or named lines that are not on the list ("תוריד את כל הירקות": a group, not a line called so)
+        val unclear = when (command) {
+            null, is VoiceCommand.SetQuantity, is VoiceCommand.Favorite, is VoiceCommand.AddRecipe -> true
+            is VoiceCommand.Add -> command.entries.any { QuickAddIntent.needsReading(it, ops.known()) }
+            is VoiceCommand.Bought -> VoiceCommands.resolve(command.names, ops.lines().filter { it.status == LineStatus.NEEDED }).notFound.isNotEmpty()
+            is VoiceCommand.Remove -> VoiceCommands.resolve(command.names, ops.lines().filter { it.status != LineStatus.REMOVED }).notFound.isNotEmpty()
+            else -> false
+        }
+        val model = brain
+        if (unclear && model != null) {
+            val turn = runCatching {
+                model.understand(householdId, sentence, stateForModel(), history.toList(), people())
+            }.getOrNull()
+            if (turn != null) return apply(turn)
+        }
+        return when (command) {
+            is VoiceCommand.Add -> add(command)
+            is VoiceCommand.Bought, is VoiceCommand.Remove, is VoiceCommand.Missing -> change(command)
+            is VoiceCommand.SetQuantity -> VoiceReply(VoiceReplies.notFound(listOf(command.name)))
+            is VoiceCommand.Favorite -> VoiceReply(VoiceReplies.notFound(command.names))
+            is VoiceCommand.AddRecipe -> VoiceReply(VoiceReplies.noRecipe(command.name))
+            else -> VoiceReply(if (model == null || command != null) VoiceReplies.NOT_UNDERSTOOD else VoiceReplies.NOT_AVAILABLE)
+        }
+    }
+
+    private suspend fun add(command: VoiceCommand.Add): VoiceReply {
+        previous = command
+        val steps = mutableListOf<Step>()
+        val added = command.entries.mapNotNull { entry ->
+            val before = beforeAdding(entry)
+            ops.addText(entry)?.also { QuickEntryParser.parse(entry)?.item?.id?.let { id -> steps += Step.Added(id, before) } }
+        }
+        if (steps.isNotEmpty()) undoSteps.addLast(steps)
+        return VoiceReply(if (added.isEmpty()) VoiceReplies.NOT_UNDERSTOOD else VoiceReplies.added(added))
+    }
+
+    private suspend fun addItems(items: List<ProposedItem>, say: (List<String>) -> String): VoiceReply {
+        val steps = mutableListOf<Step>()
+        val names = items.map { p ->
+            val before = ops.lines().firstOrNull { it.itemId == p.identity.id && it.status == LineStatus.NEEDED }
+            steps += Step.Added(p.identity.id, before)
+            ops.addItem(p)
+        }
+        if (steps.isNotEmpty()) undoSteps.addLast(steps)
+        previous = if (names.isNotEmpty()) VoiceCommand.Add(names) else previous
+        return VoiceReply(say(names))
+    }
+
+    private fun beforeAdding(entry: String): ListLine? {
+        val id = QuickEntryParser.parse(entry)?.item?.id ?: return null
+        return ops.lines().firstOrNull { it.itemId == id && it.status == LineStatus.NEEDED }
+    }
+
+    private suspend fun change(command: VoiceCommand): VoiceReply {
+        previous = command
+        val lines = ops.lines()
+        val needed = lines.filter { it.status == LineStatus.NEEDED }
+        val steps = mutableListOf<Step>()
+        val text = when (command) {
+            is VoiceCommand.Bought -> {
+                val r = VoiceCommands.resolve(command.names, needed)
+                r.lines.forEach { ops.bought(it); steps += Step.Bought(it) }
+                VoiceReplies.bought(r.lines.map { it.displayName }, r.notFound)
+            }
+            is VoiceCommand.Remove -> {
+                val r = VoiceCommands.resolve(command.names, lines.filter { it.status != LineStatus.REMOVED })
+                r.lines.forEach { ops.remove(it); steps += Step.Removed(it) }
+                VoiceReplies.removed(r.lines.map { it.displayName }, r.notFound)
+            }
+            is VoiceCommand.Missing -> {
+                val r = VoiceCommands.resolve(command.names, needed)
+                r.lines.forEach { ops.missing(it, true); steps += Step.Missing(it) }
+                // not on the list yet: added (as before), and said so
+                val added = r.notFound.mapNotNull { entry ->
+                    val before = beforeAdding(entry)
+                    ops.addText(entry)?.also { QuickEntryParser.parse(entry)?.item?.id?.let { id -> steps += Step.Added(id, before) } }
+                }
+                VoiceReplies.missing(r.lines.map { it.displayName }, added)
+            }
+            else -> VoiceReplies.NOT_UNDERSTOOD
+        }
+        if (steps.isNotEmpty()) undoSteps.addLast(steps)
+        return VoiceReply(text)
+    }
+
+    /** The line [name] means: one still to buy first, else any on the list. */
+    private fun lineFor(name: String): ListLine? {
+        val open = ops.lines().filter { it.status != LineStatus.REMOVED }
+        val needed = open.filter { it.status == LineStatus.NEEDED }
+        return VoiceCommands.resolve(listOf(name), needed).lines.firstOrNull() ?: VoiceCommands.resolve(listOf(name), open).lines.firstOrNull()
+    }
+
+    /** Null when the line is not on the list (then the model may know better). */
+    private suspend fun setQuantity(command: VoiceCommand.SetQuantity): VoiceReply? {
+        val line = lineFor(command.name) ?: return null
+        val quantity = QuickEntryParser.parse("${command.amount} ${line.displayName}")?.quantity ?: return null
+        previous = VoiceCommand.Add(listOf(line.displayName))
+        ops.setQuantity(line, quantity)
+        undoSteps.addLast(listOf(Step.Changed(line)))
+        return VoiceReply(VoiceReplies.quantity(line.displayName, quantity))
+    }
+
+    private suspend fun favorite(names: List<String>): VoiceReply? {
+        val r = VoiceCommands.resolve(names, ops.lines().filter { it.status != LineStatus.REMOVED })
+        if (r.lines.isEmpty()) return null
+        val now = ops.favorites()
+        val steps = r.lines.map { line ->
+            ops.setFavorite(line.itemId, true)
+            Step.Favorite(line.itemId, was = line.itemId in now)
+        }
+        undoSteps.addLast(steps)
+        previous = VoiceCommand.Favorite(r.lines.map { it.displayName })
+        return VoiceReply(VoiceReplies.favorite(r.lines.map { it.displayName }, r.notFound))
+    }
+
+    /** The saved recipe [name] means ("שקשוקה", "לשקשוקה", "של עוגה"), or null. */
+    private fun dishFor(name: String): Dish? {
+        val dishes = ops.recipes()
+        if (dishes.isEmpty()) return null
+        val key = HebrewText.matchKey(name)
+        val tries = listOf(key, key.removePrefix("ל"), key.removePrefix("ה"), key.removePrefix("ל").removePrefix("ה")).distinct().filter { it.isNotBlank() }
+        for (t in tries) {
+            dishes.firstOrNull { HebrewText.matchKey(it.name) == t }?.let { return it }
+        }
+        for (t in tries) {
+            dishes.firstOrNull { HebrewText.matchKey(it.name).startsWith(t) || t.startsWith(HebrewText.matchKey(it.name)) }?.let { return it }
+        }
+        return null
+    }
+
+    private suspend fun recipe(name: String): VoiceReply? {
+        val dish = dishFor(name) ?: return null
+        ops.addRecipe(dish)
+        undoSteps.addLast(listOf(Step.Recipe(dish)))
+        return VoiceReply(VoiceReplies.recipe(dish.name))
+    }
+
+    private suspend fun startShopping(): VoiceReply {
+        if (ops.shopping()) return VoiceReply(VoiceReplies.ALREADY_SHOPPING)
+        ops.setShopping(true)
+        undoSteps.addLast(listOf(Step.Shopping(was = false)))
+        return VoiceReply(VoiceReplies.SHOPPING)
+    }
+
+    private fun weekList(): VoiceReply {
+        val onList = ops.lines().filter { it.status == LineStatus.NEEDED }.map { it.itemId }.toSet()
+        val items = ops.dueItems().filter { it.identity.id !in onList }
+        if (items.isEmpty()) return VoiceReply(VoiceReplies.NOTHING_DUE)
+        pending = Pending.AddItems(items)
+        return VoiceReply(VoiceReplies.due(items.map { it.identity.displayName }))
+    }
+
+    /** What can't be taken back easily is asked first ("לסיים את הקנייה?"); nothing to do is said at once. */
+    private fun askFirst(command: VoiceCommand): VoiceReply {
+        val lines = ops.lines()
+        val question = when (command) {
+            VoiceCommand.FinishShopping ->
+                if (!ops.shopping()) return VoiceReply(VoiceReplies.NOT_SHOPPING) else VoiceReplies.confirmFinish(lines)
+            VoiceCommand.ClearBought -> {
+                val n = lines.count { it.status == LineStatus.BOUGHT }
+                if (n == 0) return VoiceReply(VoiceReplies.NOTHING_BOUGHT) else VoiceReplies.confirmClearBought(n)
+            }
+            VoiceCommand.ClearList -> {
+                val n = lines.count { it.status != LineStatus.REMOVED }
+                if (n == 0) return VoiceReply(VoiceReplies.EMPTY) else VoiceReplies.confirmClearList(n)
+            }
+            else -> return VoiceReply(VoiceReplies.NOT_UNDERSTOOD)
+        }
+        pending = Pending.Confirm(command)
+        return VoiceReply(question)
+    }
+
+    private suspend fun confirmed(command: VoiceCommand): VoiceReply = when (command) {
+        VoiceCommand.FinishShopping -> VoiceReply(VoiceReplies.finished(ops.finishShopping()))
+        VoiceCommand.ClearBought -> {
+            val moved = ops.clearBought()
+            if (moved.isNotEmpty()) undoSteps.addLast(moved.map { Step.Removed(it) })
+            VoiceReply(VoiceReplies.cleared(moved.size))
+        }
+        VoiceCommand.ClearList -> {
+            val moved = ops.clearList()
+            if (moved.isNotEmpty()) undoSteps.addLast(moved.map { Step.Removed(it) })
+            VoiceReply(VoiceReplies.cleared(moved.size))
+        }
+        else -> VoiceReply(VoiceReplies.NOT_UNDERSTOOD)
+    }
+
+    /** Carries out the model's turn; its reply is said, and what could not be done is added to it. */
+    private suspend fun apply(turn: VoiceTurn): VoiceReply {
+        val steps = mutableListOf<Step>()
+        val notFound = mutableListOf<String>()
+        val addedNames = mutableListOf<String>()
+        val extra = mutableListOf<String>()
+        fun nameOf(a: VoiceAction) = listOfNotNull(a.item.name, a.item.variant).joinToString(" ")
+        fun of(kind: VoiceAction.Kind) = turn.actions.filter { it.kind == kind }
+
+        // what can't be taken back easily is asked first, instead of the model's own words
+        for ((kind, command) in listOf(
+            VoiceAction.Kind.FINISH_SHOPPING to VoiceCommand.FinishShopping,
+            VoiceAction.Kind.CLEAR_LIST to VoiceCommand.ClearList,
+            VoiceAction.Kind.CLEAR_BOUGHT to VoiceCommand.ClearBought,
+        )) if (of(kind).isNotEmpty()) return askFirst(command)
+
+        for (p in QuickAddIntent.proposals(of(VoiceAction.Kind.ADD).map { it.item })) {
+            val before = ops.lines().firstOrNull { it.itemId == p.identity.id && it.status == LineStatus.NEEDED }
+            addedNames += ops.addItem(p)
+            steps += Step.Added(p.identity.id, before)
+        }
+        for (kind in listOf(VoiceAction.Kind.BOUGHT, VoiceAction.Kind.REMOVE, VoiceAction.Kind.MISSING)) {
+            val names = of(kind).map(::nameOf)
+            if (names.isEmpty()) continue
+            val lines = ops.lines()
+            val pool = if (kind == VoiceAction.Kind.REMOVE) lines.filter { it.status != LineStatus.REMOVED } else lines.filter { it.status == LineStatus.NEEDED }
+            val r = VoiceCommands.resolve(names, pool)
+            notFound += r.notFound
+            for (line in r.lines) when (kind) {
+                VoiceAction.Kind.BOUGHT -> { ops.bought(line); steps += Step.Bought(line) }
+                VoiceAction.Kind.REMOVE -> { ops.remove(line); steps += Step.Removed(line) }
+                else -> { ops.missing(line, true); steps += Step.Missing(line) }
+            }
+        }
+        for (a in of(VoiceAction.Kind.QUANTITY)) {
+            val line = lineFor(nameOf(a)) ?: run { notFound += nameOf(a); null } ?: continue
+            val amount = a.item.amount ?: continue
+            val unit = units[a.item.unit] ?: line.quantity?.unit ?: QuantityUnit.PIECE
+            ops.setQuantity(line, Quantity(amount, unit))
+            steps += Step.Changed(line)
+        }
+        for (a in of(VoiceAction.Kind.NOTE)) {
+            val line = lineFor(nameOf(a)) ?: run { notFound += nameOf(a); null } ?: continue
+            ops.setNote(line, a.text?.trim()?.ifBlank { null })
+            steps += Step.Changed(line)
+        }
+        val favorites = ops.favorites()
+        for (a in of(VoiceAction.Kind.FAVORITE)) {
+            val line = lineFor(nameOf(a)) ?: run { notFound += nameOf(a); null } ?: continue
+            ops.setFavorite(line.itemId, true)
+            steps += Step.Favorite(line.itemId, was = line.itemId in favorites)
+        }
+        for (a in of(VoiceAction.Kind.RECIPE)) {
+            val dish = dishFor(a.text ?: a.item.name)
+            if (dish == null) { extra += VoiceReplies.noRecipe(a.text ?: a.item.name); continue }
+            ops.addRecipe(dish)
+            steps += Step.Recipe(dish)
+        }
+        if (of(VoiceAction.Kind.START_SHOPPING).isNotEmpty() && !ops.shopping()) {
+            ops.setShopping(true)
+            steps += Step.Shopping(was = false)
+        }
+        if (steps.isNotEmpty()) undoSteps.addLast(steps)
+        previous = if (addedNames.isNotEmpty()) VoiceCommand.Add(addedNames) else previous
+
+        val open = of(VoiceAction.Kind.OPEN).firstNotNullOfOrNull { a -> VoiceScreen.entries.firstOrNull { it.name == a.text } }
+        val said = turn.reply.trim().ifBlank {
+            when {
+                addedNames.isNotEmpty() -> VoiceReplies.added(addedNames)
+                open != null -> VoiceReplies.opening(open)
+                else -> VoiceReplies.DONE
+            }
+        }
+        val text = (listOf(said) + extra + listOfNotNull(notFound.takeIf { it.isNotEmpty() }?.let(VoiceReplies::notFound))).joinToString(" ")
+        return VoiceReply(text, end = turn.end || open != null, open = open)
+    }
+
+    private suspend fun undo(): VoiceReply {
+        val steps = undoSteps.removeLastOrNull() ?: return VoiceReply(VoiceReplies.NOTHING_TO_UNDO)
+        for (step in steps.asReversed()) when (step) {
+            is Step.Added -> ops.unAdd(step.itemId, step.before)
+            is Step.Bought -> ops.reopen(step.line)
+            is Step.Removed -> ops.restore(step.line)
+            is Step.Missing -> ops.missing(step.line, false)
+            is Step.Changed -> {
+                val now = ops.lines().firstOrNull { it.id == step.before.id } ?: step.before
+                if (now.quantity != step.before.quantity) ops.setQuantity(now, step.before.quantity)
+                if (now.note != step.before.note) ops.setNote(now, step.before.note)
+            }
+            is Step.Favorite -> if (!step.was) ops.setFavorite(step.itemId, false)
+            is Step.Shopping -> ops.setShopping(step.was)
+            is Step.Recipe -> ops.removeRecipe(step.dish)
+        }
+        previous = null
+        return VoiceReply(VoiceReplies.UNDONE)
+    }
+
+    private fun stateForModel() = VoiceState(
+        list = ops.lines()
+            .filter { it.status != LineStatus.REMOVED }
+            .take(MAX_LINES_FOR_MODEL)
+            .map { VoiceListLine(it.displayName, it.quantity?.format(), bought = it.status == LineStatus.BOUGHT, missing = it.missing) },
+        shopping = ops.shopping(),
+        recipes = ops.recipes().map { it.name }.take(MAX_RECIPES_FOR_MODEL),
+    )
+
+    private companion object {
+        const val HISTORY = 6
+        const val MAX_LINES_FOR_MODEL = 80
+        const val MAX_RECIPES_FOR_MODEL = 40
+        /** After a question, the verb alone is a yes ("להוסיף?" → "תוסיף"). */
+        val bareYes = listOf("תוסיף", "תוסיפי", "הוסף", "הוסיפי", "תכניס", "תכניסי", "תרשום", "תרשמי", "תמחק", "תמחקי", "תנקה", "תנקי", "תסיים", "תסיימי", "סיים")
+            .map(HebrewText::matchKey).toSet()
+        val units = mapOf(
+            "piece" to QuantityUnit.PIECE, "package" to QuantityUnit.PACKAGE, "kilogram" to QuantityUnit.KILOGRAM,
+            "gram" to QuantityUnit.GRAM, "liter" to QuantityUnit.LITER, "milliliter" to QuantityUnit.MILLILITER,
+        )
+    }
+}
+
+/** What the assistant says back: short sentences, to be heard (no symbols, nothing that reads badly aloud). */
+object VoiceReplies {
+    const val GREETING = "כן? מה להוסיף לרשימה?"
+    const val NOT_UNDERSTOOD = "לא הבנתי. אפשר להגיד למשל: תוסיף חלב ושני לחמים."
+    const val NOT_AVAILABLE = "לא הבנתי, והעוזר החכם לא זמין כרגע. אפשר להגיד למשל: תוסיף חלב."
+    const val WHAT_ELSE = "מה עוד?"
+    const val OK_NOT_DONE = "בסדר, לא נגעתי."
+    const val BYE = "בשמחה. להתראות!"
+    const val UNDONE = "ביטלתי."
+    const val NOTHING_TO_UNDO = "אין מה לבטל."
+    const val DONE = "בוצע."
+    const val HELP = "אפשר להגיד למשל: תוסיף חלב ושני לחמים, קניתי עגבניות, תמחק בננות, נגמר החלב, " +
+        "תשנה את החלב ל-2, יש ביצים ברשימה, מה ברשימה, מה צריך לשקשוקה, תוסיף את המתכון של עוגה, " +
+        "תבנה רשימה לשבוע, יוצאים לקנות, סיימתי לקנות, תפתח את המחירים, או תבטל. כדי לסיים, להגיד זהו."
+    const val SHOPPING = "עברתי למצב קנייה. בהצלחה!"
+    const val ALREADY_SHOPPING = "כבר במצב קנייה."
+    const val NOT_SHOPPING = "עוד לא התחלנו קנייה. כדי להתחיל, להגיד יוצאים לקנות."
+    const val NOTHING_BOUGHT = "אין ברשימה פריטים שנקנו."
+    const val EMPTY = "הרשימה כבר ריקה."
+    const val NOTHING_DUE = "לא מצאתי מוצרים שעומדים להיגמר עד הקנייה הבאה."
+
+    fun opening(screen: VoiceScreen) = "עוברים ל${screen.spoken}."
+    fun quantity(name: String, q: Quantity) = "עדכנתי: $name, ${Quantity.formatNumber(q.amount)} ${spokenUnit(q)}."
+    fun recipe(name: String) = "הוספתי לרשימה את המצרכים של $name."
+    fun noRecipe(name: String) = "לא מצאתי מתכון בשם $name בתפריט."
+    fun cleared(n: Int) = if (n == 1) "פריט אחד עבר לסל המחזור. אפשר להגיד תבטל." else "$n פריטים עברו לסל המחזור. אפשר להגיד תבטל."
+    fun finished(summary: String) = "סיימנו את הקנייה. ${summary.trim().removeSuffix(".")}."
+    fun confirmClearBought(n: Int) = if (n == 1) "להעביר את הפריט שנקנה לסל המחזור?" else "להעביר $n פריטים שנקנו לסל המחזור?"
+    fun confirmClearList(n: Int) = if (n == 1) "למחוק את הפריט היחיד ברשימה? הוא יעבור לסל המחזור." else "למחוק את כל $n הפריטים ברשימה? הם יעברו לסל המחזור."
+    fun confirmFinish(lines: List<ListLine>): String {
+        val bought = lines.count { it.status == LineStatus.BOUGHT }
+        val left = lines.count { it.status == LineStatus.NEEDED }
+        return buildString {
+            append("לסיים את הקנייה?")
+            if (bought > 0) append(if (bought == 1) " פריט אחד נקנה." else " $bought פריטים נקנו.")
+            if (left > 0) append(if (left == 1) " פריט אחד נשאר ברשימה." else " $left פריטים נשארו ברשימה.")
+        }
+    }
+    fun due(names: List<String>) = "לפי הקצב שלכם, עד הקנייה הבאה כנראה ייגמרו ${HebrewText.nameList(names, READ)}. להוסיף?"
+    fun favorite(names: List<String>, notFound: List<String>) = buildString {
+        append("סימנתי כמועדף: ${HebrewText.nameList(names, READ)}.")
+        if (notFound.isNotEmpty()) append(' ').append(notFound(notFound))
+    }
+
+    /** Lines read aloud at most; the rest are counted. */
+    private const val READ = 8
+
+    fun added(names: List<String>) = "הוספתי ${HebrewText.nameList(names, READ)}."
+    fun notFound(names: List<String>) = "לא מצאתי ברשימה את ${HebrewText.nameList(names, READ)}."
+
+    fun bought(names: List<String>, notFound: List<String>) = buildString {
+        if (names.isNotEmpty()) append("סימנתי כנקנה: ${HebrewText.nameList(names, READ)}.")
+        if (notFound.isNotEmpty()) { if (isNotEmpty()) append(' '); append(notFound(notFound)) }
+    }
+
+    fun removed(names: List<String>, notFound: List<String>) = buildString {
+        if (names.isNotEmpty()) append("הסרתי מהרשימה: ${HebrewText.nameList(names, READ)}.")
+        if (notFound.isNotEmpty()) { if (isNotEmpty()) append(' '); append(notFound(notFound)) }
+    }
+
+    fun missing(names: List<String>, added: List<String>) = buildString {
+        if (names.isNotEmpty()) append("סימנתי כחסר: ${HebrewText.nameList(names, READ)}, ובני הבית יקבלו הודעה.")
+        if (added.isNotEmpty()) { if (isNotEmpty()) append(' '); append(added(added)) }
+        if (isEmpty()) append(NOT_UNDERSTOOD)
+    }
+
+    fun has(found: List<ListLine>, notFound: List<String>) = buildString {
+        if (found.isNotEmpty()) {
+            val bought = found.filter { it.status == LineStatus.BOUGHT }
+            val open = found - bought.toSet()
+            if (open.isNotEmpty()) append("כן, ${HebrewText.nameList(open.map { spoken(it) }, READ)} ברשימה.")
+            if (bought.isNotEmpty()) { if (isNotEmpty()) append(' '); append("${HebrewText.nameList(bought.map { it.displayName }, READ)} כבר נקנה.") }
+        }
+        if (notFound.isNotEmpty()) {
+            if (isNotEmpty()) append(' ')
+            append("${HebrewText.nameList(notFound, READ)} לא ברשימה. להוסיף?")
+        }
+    }
+
+    /** The list, read aloud: what is missing first, then what is left to buy. */
+    fun list(lines: List<ListLine>): String {
+        val needed = lines.filter { it.status == LineStatus.NEEDED }
+        if (needed.isEmpty()) return if (lines.any { it.status == LineStatus.BOUGHT }) "הכול נקנה. הרשימה גמורה." else "הרשימה ריקה. מה להוסיף?"
+        val missing = needed.filter { it.missing }
+        val rest = needed - missing.toSet()
+        return buildString {
+            append(if (needed.size == 1) "ברשימה פריט אחד" else "ברשימה ${needed.size} פריטים")
+            append(": ")
+            if (missing.isNotEmpty()) {
+                append("חסר בדחיפות ${HebrewText.nameList(missing.map { spoken(it) }, READ)}")
+                if (rest.isNotEmpty()) append(", ועוד ")
+            }
+            if (rest.isNotEmpty()) append(HebrewText.nameList(rest.map { spoken(it) }, (READ - missing.size).coerceAtLeast(3)))
+            append('.')
+        }
+    }
+
+    /** Units as said aloud ("ק\"ג" is read badly by speech engines). */
+    internal fun spokenUnit(q: Quantity): String = when (q.unit) {
+        QuantityUnit.PIECE -> if (q.amount == 1.0) "יחידה" else "יחידות"
+        QuantityUnit.PACKAGE -> if (q.amount == 1.0) "חבילה" else "חבילות"
+        QuantityUnit.GRAM -> "גרם"
+        QuantityUnit.KILOGRAM -> "קילו"
+        QuantityUnit.MILLILITER -> "מיליליטר"
+        QuantityUnit.LITER -> "ליטר"
+    }
+
+    /** A line as said: "2 ליטר חלב" rather than the name alone, when an amount was set. */
+    private fun spoken(line: ListLine): String {
+        val q = line.quantity ?: return line.displayName
+        return when {
+            q.unit == QuantityUnit.PIECE && q.amount == 1.0 -> line.displayName
+            q.unit == QuantityUnit.PIECE -> "${Quantity.formatNumber(q.amount)} ${line.displayName}"
+            else -> "${Quantity.formatNumber(q.amount)} ${spokenUnit(q)} ${line.displayName}"
+        }
+    }
+}
