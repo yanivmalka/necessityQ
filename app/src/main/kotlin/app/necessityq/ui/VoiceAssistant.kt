@@ -136,7 +136,7 @@ private fun recognizeIntent(prompt: String?) = Intent(RecognizerIntent.ACTION_RE
 }
 
 /** The assistant's voice: the phone's text-to-speech in Hebrew. Says nothing when the phone has no Hebrew voice. */
-private class VoiceMouth(context: Context) {
+private class VoiceMouth(context: Context, private var rate: Float) {
     private val ready = CompletableDeferred<Boolean>()
     private var speaking: CompletableDeferred<Unit>? = null
     private lateinit var tts: TextToSpeech
@@ -146,6 +146,8 @@ private class VoiceMouth(context: Context) {
             val ok = status == TextToSpeech.SUCCESS && tts.setLanguage(Locale.forLanguageTag("he-IL")).let {
                 it != TextToSpeech.LANG_MISSING_DATA && it != TextToSpeech.LANG_NOT_SUPPORTED
             }
+            // the app's own pace: left alone, some phones speak Hebrew about twice as fast as is comfortable
+            if (ok) tts.setSpeechRate(rate)
             ready.complete(ok)
         }
         tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
@@ -169,6 +171,12 @@ private class VoiceMouth(context: Context) {
         speaking = done
         tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "voice-${System.nanoTime()}")
         withTimeoutOrNull(30_000) { done.await() }
+    }
+
+    /** Speaks at [rate] from the next sentence on. */
+    fun setRate(rate: Float) {
+        this.rate = rate
+        if (ready.isCompleted) tts.setSpeechRate(rate)
     }
 
     fun stop() {
@@ -202,7 +210,8 @@ fun VoiceAssistantSheet(vm: AppViewModel, systemDialog: Boolean, onClose: () -> 
         return
     }
     val ear = remember { VoiceEar(context) }
-    val mouth = remember { VoiceMouth(context) }
+    var speed by remember { mutableStateOf(vm.voiceAssistantSpeed) }
+    val mouth = remember { VoiceMouth(context, speed.rate) }
     DisposableEffect(Unit) { onDispose { ear.destroy(); mouth.shutdown() } }
     val inApp = !systemDialog && ear.available
 
@@ -301,6 +310,13 @@ fun VoiceAssistantSheet(vm: AppViewModel, systemDialog: Boolean, onClose: () -> 
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("עוזר קולי", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                if (speaks) {
+                    TextButton(onClick = {
+                        speed = speed.next()
+                        vm.voiceAssistantSpeed = speed
+                        mouth.setRate(speed.rate)
+                    }) { Text("קצב: ${speed.label}") }
+                }
                 IconButton(onClick = {
                     speaks = !speaks
                     vm.voiceAssistantSpeaks = speaks

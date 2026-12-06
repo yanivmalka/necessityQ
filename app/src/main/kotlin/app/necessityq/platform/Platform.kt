@@ -288,6 +288,11 @@ class AppPrefs(context: Context) {
         get() = p.getBoolean("voice_assistant_speaks", true)
         set(v) = p.edit().putBoolean("voice_assistant_speaks", v).apply()
 
+    /** How fast the voice assistant speaks (AssistantSpeed.rate); set by the app, not left to the phone's default. */
+    var voiceAssistantRate: Float
+        get() = p.getFloat("voice_assistant_rate", app.necessityq.domain.AssistantSpeed.DEFAULT.rate)
+        set(v) = p.edit().putFloat("voice_assistant_rate", v).apply()
+
     /** Playback speed of voice messages (1, 1.5 or 2). */
     var voiceSpeed: Float
         get() = p.getFloat("voice_speed", 1f)

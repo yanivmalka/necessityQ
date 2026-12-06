@@ -192,6 +192,11 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
         get() = prefs.voiceAssistantSpeaks
         set(v) { prefs.voiceAssistantSpeaks = v }
 
+    /** How fast the voice assistant speaks; remembered on the phone. */
+    var voiceAssistantSpeed: app.necessityq.domain.AssistantSpeed
+        get() = app.necessityq.domain.AssistantSpeed.of(prefs.voiceAssistantRate)
+        set(v) { prefs.voiceAssistantRate = v.rate }
+
     private val voiceOps = object : app.necessityq.domain.VoiceListOps {
         private fun signedIn(): Triple<String, String, List<ListLine>> = ctx() ?: error("אין רשימה פתוחה")
 
