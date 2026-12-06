@@ -176,6 +176,13 @@ class VoiceConversation(
     val canUndo: Boolean get() = undoSteps.isNotEmpty()
     val exchanges: List<VoiceExchange> get() = history.toList()
 
+    /** Turns in a row, before this one, that added products (a run of "חלב", "לחם", "ביצים"). */
+    private var addStreak = 0
+    private var addedNow = false
+
+    /** The opening line, fitted to the moment: the hour, the list, and whether the household is shopping. */
+    fun greeting(hour: Int): String = VoiceReplies.greeting(ops.lines(), ops.shopping(), hour)
+
     /** Of the recognition's guesses of one sentence, the one to answer: its items are products of the list or the house. */
     fun choose(guesses: List<String>): String? = VoiceHearing.best(guesses, knownNow())
 
@@ -187,7 +194,10 @@ class VoiceConversation(
 
     /** The answer to [sentence]; the app changes before it returns. */
     suspend fun respond(sentence: String): VoiceReply {
+        addedNow = false
         val reply = answer(sentence.trim())
+        // products said one after another: from the second on, the answer is short so the next can be said at once
+        if (!reply.quiet) addStreak = if (addedNow) addStreak + 1 else 0
         // what was not said to the assistant stays in the conversation too: it can be what the next sentence means
         history.addLast(VoiceExchange(sentence.trim(), if (reply.quiet) VoiceReplies.NOT_FOR_ME else reply.text))
         while (history.size > HISTORY) history.removeFirst()
@@ -292,12 +302,28 @@ class VoiceConversation(
     private suspend fun add(command: VoiceCommand.Add): VoiceReply {
         previous = command
         val steps = mutableListOf<Step>()
-        val added = command.entries.mapNotNull { entry ->
+        val outcome = VoiceReplies.AddOutcome()
+        val lines = ops.lines()
+        for (entry in command.entries) {
+            val parsed = QuickEntryParser.parse(entry)
             val before = beforeAdding(entry)
-            ops.addText(entry)?.also { QuickEntryParser.parse(entry)?.item?.id?.let { id -> steps += Step.Added(id, before) } }
+            val boughtBefore = parsed?.item?.id?.let { id ->
+                ops.shopping() && before == null && lines.any { it.itemId == id && it.status == LineStatus.BOUGHT }
+            } ?: false
+            val shown = ops.addText(entry) ?: continue
+            parsed?.item?.id?.let { id -> steps += Step.Added(id, before) }
+            when {
+                before != null && parsed?.quantity != null -> outcome.updated += shown
+                before != null -> outcome.already += shown
+                boughtBefore -> outcome.again += shown
+                else -> outcome.added += shown
+            }
         }
         if (steps.isNotEmpty()) undoSteps.addLast(steps)
-        return VoiceReply(if (added.isEmpty()) VoiceReplies.NOT_UNDERSTOOD else VoiceReplies.added(added))
+        if (outcome.isEmpty()) return VoiceReply(VoiceReplies.NOT_UNDERSTOOD)
+        // only new lines make a run: "כבר ברשימה" is not one more product said
+        addedNow = outcome.added.isNotEmpty() || outcome.again.isNotEmpty()
+        return VoiceReply(VoiceReplies.added(outcome, addStreak))
     }
 
     private suspend fun addItems(items: List<ProposedItem>, say: (List<String>) -> String): VoiceReply {
@@ -369,7 +395,14 @@ class VoiceConversation(
             is VoiceCommand.Bought -> {
                 val r = VoiceCommands.resolve(command.names, needed)
                 r.lines.forEach { ops.bought(it); steps += Step.Bought(it) }
-                VoiceReplies.bought(r.lines.map { it.displayName }, r.notFound)
+                val said = VoiceReplies.bought(r.lines.map { it.displayName }, r.notFound)
+                // in the shop: how much is left, and after the last one, whether to finish
+                if (!ops.shopping() || r.lines.isEmpty()) said
+                else {
+                    val left = needed.size - r.lines.size
+                    if (left == 0) pending = Pending.Confirm(VoiceCommand.FinishShopping)
+                    "$said ${VoiceReplies.left(left)}"
+                }
             }
             is VoiceCommand.Remove -> {
                 val r = VoiceCommands.resolve(command.names, lines.filter { it.status != LineStatus.REMOVED })
@@ -679,6 +712,65 @@ object VoiceReplies {
     private const val READ = 8
 
     fun added(names: List<String>) = "הוספתי ${HebrewText.nameList(names, READ)}."
+
+    /** What one sentence of adding did to each product named. */
+    class AddOutcome {
+        val added = mutableListOf<String>()
+        /** Already on the list as said: nothing changed. */
+        val already = mutableListOf<String>()
+        /** Already on the list, with the amount said now. */
+        val updated = mutableListOf<String>()
+        /** Bought earlier in this shopping trip, and on the list again. */
+        val again = mutableListOf<String>()
+        fun isEmpty() = added.isEmpty() && already.isEmpty() && updated.isEmpty() && again.isEmpty()
+    }
+
+    /** Short ways to say "added", taken in turn, so a run of products is not answered by the same words each time. */
+    private val runAcks = listOf<(String) -> String>({ "רשמתי $it." }, { "$it, נרשם." }, { "גם $it." }, { "$it, בסדר." })
+
+    /**
+     * The answer to adding, by what happened to each product. [streak]: turns in a row that added before this one;
+     * the first is answered in full and asks for more ("מה עוד?"), the next ones briefly.
+     */
+    fun added(o: AddOutcome, streak: Int): String = buildList {
+        if (o.added.isNotEmpty()) {
+            val names = HebrewText.nameList(o.added, READ)
+            add(if (streak == 0) "הוספתי $names." else runAcks[(streak - 1) % runAcks.size](names))
+        }
+        if (o.again.isNotEmpty()) {
+            val bought = if (o.again.size == 1) "כבר נקנה בקנייה הזו" else "כבר נקנו בקנייה הזו"
+            add("${HebrewText.nameList(o.again, READ)} $bought, הוספתי שוב.")
+        }
+        if (o.updated.isNotEmpty()) add("עדכנתי את הכמות של ${HebrewText.nameList(o.updated, READ)}.")
+        if (o.already.isNotEmpty()) add("${HebrewText.nameList(o.already, READ)} כבר ברשימה.")
+        if (streak == 0 && (o.added.isNotEmpty() || o.again.isNotEmpty())) add(WHAT_ELSE)
+    }.joinToString(" ")
+
+    /** In the shop, after marking: what is left; after the last, whether to finish. */
+    fun left(n: Int) = when (n) {
+        0 -> "זה היה האחרון ברשימה. לסיים את הקנייה?"
+        1 -> "נשאר עוד פריט אחד."
+        else -> "נשארו עוד $n פריטים."
+    }
+
+    /** The opening line: a greeting by the [hour], then what matters now (the shop, or what is on the list). */
+    fun greeting(lines: List<ListLine>, shopping: Boolean, hour: Int): String {
+        val needed = lines.count { it.status == LineStatus.NEEDED }
+        val hello = when (hour) {
+            in 5..11 -> "בוקר טוב."
+            in 12..16 -> "צהריים טובים."
+            in 17..21 -> "ערב טוב."
+            else -> "שלום."
+        }
+        val now = when {
+            shopping && needed == 0 -> "הכול נקנה. כדי לסיים, להגיד סיימתי לקנות."
+            shopping -> (if (needed == 1) "נשאר פריט אחד לקנות." else "נשארו $needed פריטים לקנות.") + " מה קנית?"
+            needed == 0 -> "הרשימה ריקה. מה להוסיף?"
+            needed == 1 -> "ברשימה פריט אחד. מה להוסיף?"
+            else -> "ברשימה $needed פריטים. מה להוסיף?"
+        }
+        return "$hello $now"
+    }
     fun notFound(names: List<String>) = "לא מצאתי ברשימה את ${HebrewText.nameList(names, READ)}."
 
     fun bought(names: List<String>, notFound: List<String>) = buildString {

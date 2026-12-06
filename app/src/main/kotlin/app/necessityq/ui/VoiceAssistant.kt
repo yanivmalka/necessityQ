@@ -30,6 +30,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
@@ -56,6 +59,7 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import app.necessityq.domain.VoiceChatLog
 import app.necessityq.domain.VoiceHearing
 import app.necessityq.ui.icons.Icons
 import kotlinx.coroutines.CompletableDeferred
@@ -64,6 +68,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
+import java.time.ZoneId
 import java.util.Locale
 import kotlin.coroutines.resume
 
@@ -204,12 +209,16 @@ private class VoiceMouth(context: Context, private var rate: Float) {
 
 private enum class Phase { LISTENING, THINKING, SPEAKING, PAUSED }
 
-/** One message of the voice conversation: what I said ([mine]) or what the assistant answered. */
-data class Bubble(val mine: Boolean, val text: String)
+/** One message of the voice conversation: what I said ([mine]) or what the assistant answered, and when (epoch ms). */
+data class Bubble(val mine: Boolean, val text: String, val at: Long = System.currentTimeMillis())
+
+/** Without a word for this long, listening pauses (a tap on the microphone goes on): a run of products needs no tap. */
+private const val LISTEN_IDLE_MS = 2 * 60 * 1000L
 
 /**
- * A conversation with the voice assistant: it listens, does what was asked on the list, answers aloud, and listens
- * again, until "זהו" or two silences in a row (then a tap on the microphone goes on). What the phone did not follow
+ * A conversation with the voice assistant, shown as a chat that stays: it listens, does what was asked on the list,
+ * answers aloud, and listens again, so products can be said one after another without a tap, until "זהו" or
+ * [LISTEN_IDLE_MS] without a word (then a tap on the microphone goes on). What the phone did not follow
  * is understood by the model ([AppViewModel.voiceRespond]). [systemDialog]: no microphone permission, so each turn
  * uses the system's speech dialog instead of listening in the app.
  */
@@ -241,6 +250,7 @@ fun VoiceAssistantSheet(vm: AppViewModel, systemDialog: Boolean, onClose: () -> 
     val wake = remember { Channel<Unit>(Channel.CONFLATED) }
     val dialogResult = remember { Channel<Heard>(Channel.CONFLATED) }
     val scope = rememberCoroutineScope()
+    val zone = remember { ZoneId.systemDefault() }
 
     val dialog = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val text = if (result.resultCode == Activity.RESULT_OK) {
@@ -282,8 +292,11 @@ fun VoiceAssistantSheet(vm: AppViewModel, systemDialog: Boolean, onClose: () -> 
         return reply.end
     }
 
+    // the chat is saved on the phone as it grows
+    LaunchedEffect(current, bubbles.size) { vm.saveVoiceChat(current) }
+
     LaunchedEffect(conversation) {
-        var quiet = 0
+        var lastWord = System.currentTimeMillis()
         while (true) {
             phase = Phase.LISTENING
             partial = ""
@@ -291,17 +304,17 @@ fun VoiceAssistantSheet(vm: AppViewModel, systemDialog: Boolean, onClose: () -> 
             level = 0f
             when (heard) {
                 is Heard.Said -> {
-                    quiet = 0
+                    lastWord = System.currentTimeMillis()
                     // of the guesses, the one naming products of the list or the house ("שעועית", not "שעות")
                     if (answer(conversation.choose(heard.guesses) ?: heard.guesses.first())) return@LaunchedEffect
                 }
                 Heard.Silence -> {
-                    quiet++
-                    // the system dialog closed without a word: the person stopped; in the app, after two silences
-                    if (!inApp || quiet >= 2) {
+                    // the system dialog closed without a word: the person stopped; in the app it listens on, and
+                    // pauses only after a long quiet
+                    if (!inApp || System.currentTimeMillis() - lastWord >= LISTEN_IDLE_MS) {
                         phase = Phase.PAUSED
                         wake.receive()
-                        quiet = 0
+                        lastWord = System.currentTimeMillis()
                     }
                 }
                 is Heard.Failed -> {
@@ -311,6 +324,24 @@ fun VoiceAssistantSheet(vm: AppViewModel, systemDialog: Boolean, onClose: () -> 
                 }
             }
         }
+    }
+
+    var menu by remember { mutableStateOf(false) }
+    var confirmClear by remember { mutableStateOf(false) }
+    if (confirmClear) {
+        AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            title = { Text("למחוק את השיחה?") },
+            text = { Text("כל מה שנאמר לעוזר הקולי במכשיר הזה יימחק. הרשימה עצמה לא משתנה.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmClear = false
+                    mouth.stop()
+                    session = vm.clearVoiceChat()
+                }) { Text("מחיקה") }
+            },
+            dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("ביטול") } },
+        )
     }
 
     val listState = rememberLazyListState()
@@ -344,11 +375,26 @@ fun VoiceAssistantSheet(vm: AppViewModel, systemDialog: Boolean, onClose: () -> 
                         contentDescription = if (speaks) "התשובות נאמרות בקול. נגיעה להשתקה" else "התשובות מושתקות. נגיעה להפעלת הקול",
                     )
                 }
-                if (bubbles.size > 1) {
-                    TextButton(onClick = {
-                        mouth.stop()
-                        session = vm.newVoiceSession()
-                    }) { Text("שיחה חדשה") }
+                Box {
+                    IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, contentDescription = "עוד פעולות") }
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        DropdownMenuItem(
+                            text = { Text("שיחה חדשה") },
+                            onClick = {
+                                menu = false
+                                mouth.stop()
+                                session = vm.newVoiceSession()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("מחיקת השיחה") },
+                            leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null) },
+                            onClick = {
+                                menu = false
+                                confirmClear = true
+                            },
+                        )
+                    }
                 }
                 IconButton(onClick = onClose) { Icon(Icons.Default.Close, contentDescription = "סגירת העוזר") }
             }
@@ -365,16 +411,32 @@ fun VoiceAssistantSheet(vm: AppViewModel, systemDialog: Boolean, onClose: () -> 
                 modifier = Modifier.fillMaxWidth().heightIn(min = 160.dp, max = 360.dp).padding(vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                itemsIndexed(bubbles) { _, b -> VoiceBubble(b.text, b.mine, faded = false) }
+                itemsIndexed(bubbles) { i, b ->
+                    // the chat by day: "היום", "אתמול", "יום שלישי", "3.12"
+                    if (VoiceChatLog.newDay(bubbles.getOrNull(i - 1)?.at, b.at, zone)) {
+                        Column {
+                            Text(
+                                VoiceChatLog.dayLabel(b.at, System.currentTimeMillis(), zone),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                            )
+                            VoiceBubble(b.text, b.mine, faded = false)
+                        }
+                    } else {
+                        VoiceBubble(b.text, b.mine, faded = false)
+                    }
+                }
                 if (partial.isNotBlank()) item { VoiceBubble(partial, mine = true, faded = true) }
             }
 
             Text(
                 when (phase) {
-                    Phase.LISTENING -> "אפשר לדבר"
+                    Phase.LISTENING -> "מקשיב. אפשר לומר מוצר אחרי מוצר"
                     Phase.THINKING -> "רק רגע…"
                     Phase.SPEAKING -> "נגיעה במיקרופון עוצרת את התשובה"
-                    Phase.PAUSED -> "נגיעה במיקרופון כדי לדבר. \"זהו\" מסיים"
+                    Phase.PAUSED -> "נגיעה במיקרופון כדי להמשיך. \"זהו\" מסיים"
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
