@@ -58,6 +58,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 
 /**
@@ -165,45 +166,82 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     /**
-     * The voice assistant: [sentence] as the phone's speech recognition heard it, run as a command on the list
-     * ([app.necessityq.domain.VoiceCommands]). The answer is a short message; what changed can be undone as usual.
+     * The voice assistant: a new conversation on the household's list ([app.necessityq.domain.VoiceConversation]).
+     * Its changes go through the same operations as touch ones; what it could not follow is asked of the model
+     * ([AppContainer.voiceBrain]). Null when there is no household.
      */
-    fun voiceCommand(sentence: String) {
-        val (hid, uid, lines) = ctx() ?: return
-        val command = app.necessityq.domain.VoiceCommands.parse(sentence)
-        if (command == null) {
-            _messages.tryEmit("לא הבנתי, אפשר לנסות שוב")
-            return
+    fun voiceConversation(): app.necessityq.domain.VoiceConversation? {
+        val (hid, _, _) = ctx() ?: return null
+        return app.necessityq.domain.VoiceConversation(hid, voiceOps, container.voiceBrain) { container.service.householdPeople(hid) }
+    }
+
+    /**
+     * The answer to [sentence] in [conversation]. Runs in the view model, so a change already started finishes even
+     * when the assistant is closed meanwhile; a failure is an answer, not a crash.
+     */
+    suspend fun voiceRespond(conversation: app.necessityq.domain.VoiceConversation, sentence: String): app.necessityq.domain.VoiceReply =
+        viewModelScope.async {
+            runCatching { conversation.respond(sentence) }.getOrElse {
+                app.necessityq.platform.CrashReport.record(it)
+                app.necessityq.domain.VoiceReply("משהו השתבש, אפשר לנסות שוב.", canUndo = conversation.canUndo)
+            }
+        }.await()
+
+    /** The voice assistant says its answers aloud; remembered on the phone. */
+    var voiceAssistantSpeaks: Boolean
+        get() = prefs.voiceAssistantSpeaks
+        set(v) { prefs.voiceAssistantSpeaks = v }
+
+    private val voiceOps = object : app.necessityq.domain.VoiceListOps {
+        private fun signedIn(): Triple<String, String, List<ListLine>> = ctx() ?: error("אין רשימה פתוחה")
+
+        override fun lines(): List<ListLine> = snapshot.value?.lines.orEmpty()
+        override fun known(): Collection<app.necessityq.domain.ItemIdentity> = snapshot.value?.stats?.values.orEmpty().map { it.identity }
+
+        override suspend fun addText(text: String): String? {
+            val (hid, uid, lines) = signedIn()
+            val parsed = container.service.addFromText(hid, uid, text, lines) ?: return null
+            _added.tryEmit(parsed.item.id)
+            return parsed.item.displayName
         }
-        fun notFound(names: List<String>) = _messages.tryEmit("לא נמצא ברשימה: ${app.necessityq.domain.HebrewText.nameList(names)}")
-        when (command) {
-            is app.necessityq.domain.VoiceCommand.Add -> launchSafe {
-                val added = command.entries.mapNotNull { container.service.addFromText(hid, uid, it, snapshot.value?.lines.orEmpty()) }
-                added.lastOrNull()?.let { _added.tryEmit(it.item.id) }
-                _messages.tryEmit(
-                    if (added.isEmpty()) "לא הבנתי, אפשר לנסות שוב"
-                    else "נוסף: ${app.necessityq.domain.HebrewText.nameList(added.map { it.item.displayName })}",
-                )
-            }
-            is app.necessityq.domain.VoiceCommand.Bought -> {
-                val r = app.necessityq.domain.VoiceCommands.resolve(command.names, lines.filter { it.status == app.necessityq.domain.LineStatus.NEEDED })
-                r.lines.forEach { checkOff(it) }
-                if (r.notFound.isNotEmpty()) notFound(r.notFound)
-            }
-            is app.necessityq.domain.VoiceCommand.Remove -> {
-                val r = app.necessityq.domain.VoiceCommands.resolve(command.names, lines.filter { it.status != app.necessityq.domain.LineStatus.REMOVED })
-                r.lines.forEach { delete(it) }
-                if (r.notFound.isNotEmpty()) notFound(r.notFound)
-            }
-            is app.necessityq.domain.VoiceCommand.Missing -> {
-                val r = app.necessityq.domain.VoiceCommands.resolve(command.names, lines.filter { it.status == app.necessityq.domain.LineStatus.NEEDED })
-                r.lines.forEach { setMissing(it, true) }
-                // not on the list yet: it is added, and said so
-                if (r.notFound.isNotEmpty()) launchSafe {
-                    r.notFound.forEach { container.service.addFromText(hid, uid, it, snapshot.value?.lines.orEmpty()) }
-                    _messages.tryEmit("נוסף: ${app.necessityq.domain.HebrewText.nameList(r.notFound)}")
-                }
-            }
+
+        override suspend fun addItem(item: app.necessityq.domain.ProposedItem): String {
+            val (hid, uid, lines) = signedIn()
+            container.service.add(hid, uid, item.identity, item.quantity, LineSource.MANUAL, lines)
+            _added.tryEmit(item.identity.id)
+            return item.identity.displayName
+        }
+
+        override suspend fun bought(line: ListLine) {
+            val (hid, uid, _) = signedIn()
+            container.service.checkOff(hid, uid, line, currentStoreId.value)
+        }
+
+        override suspend fun remove(line: ListLine) {
+            val (hid, _, _) = signedIn()
+            container.service.delete(hid, line)
+        }
+
+        override suspend fun missing(line: ListLine, missing: Boolean) {
+            val (hid, uid, _) = signedIn()
+            if (missing) prefs.addUsageEvent("missing", System.currentTimeMillis())
+            container.service.setMissing(hid, uid, line, missing)
+        }
+
+        override suspend fun reopen(line: ListLine) {
+            val (hid, _, _) = signedIn()
+            container.service.reopen(hid, line)
+        }
+
+        override suspend fun restore(line: ListLine) {
+            val (hid, _, _) = signedIn()
+            container.service.restore(hid, line, line.status)
+        }
+
+        override suspend fun unAdd(itemId: String, before: ListLine?) {
+            val (hid, _, lines) = signedIn()
+            val now = lines.firstOrNull { it.itemId == itemId && it.status == LineStatus.NEEDED } ?: return
+            if (before == null) container.service.delete(hid, now) else container.service.changeQuantity(hid, now, before.quantity)
         }
     }
 

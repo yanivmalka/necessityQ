@@ -54,4 +54,34 @@ class VoiceCommandTest {
         assertEquals(listOf("1", "2"), r.lines.map { it.id })
         assertEquals(listOf("שוקולד"), r.notFound)
     }
+
+    @Test
+    fun `questions and short commands`() {
+        assertEquals(VoiceCommand.ReadList, VoiceCommands.parse("מה ברשימה?"))
+        assertEquals(VoiceCommand.ReadList, VoiceCommands.parse("בבקשה מה צריך לקנות"))
+        assertEquals(VoiceCommand.Has(listOf("חלב")), VoiceCommands.parse("יש חלב ברשימה?"))
+        assertEquals(VoiceCommand.Undo, VoiceCommands.parse("תבטל"))
+        assertEquals(VoiceCommand.End, VoiceCommands.parse("זהו, תודה"))
+        assertEquals(VoiceCommand.Yes, VoiceCommands.parse("כן בבקשה"))
+        assertEquals(VoiceCommand.No, VoiceCommands.parse("לא צריך"))
+        assertEquals(VoiceCommand.Help, VoiceCommands.parse("מה אפשר להגיד?"))
+    }
+
+    @Test
+    fun `a question the list cannot answer is left to the assistant`() {
+        assertNull(VoiceCommands.parse("מה להכין לארוחת ערב?"))
+        assertNull(VoiceCommands.parse("כמה עולה חלב"))
+        assertNull(VoiceCommands.parse("יש לי חלב בבית"))
+    }
+
+    @Test
+    fun `the sentence before counts`() {
+        val bought = VoiceCommands.parse("קניתי חלב")
+        assertEquals(VoiceCommand.Bought(listOf("לחם")), VoiceCommands.parse("וגם לחם", bought))
+        assertEquals(VoiceCommand.Bought(listOf("עגבניות")), VoiceCommands.parse("ועגבניות", bought))
+        val added = VoiceCommands.parse("תוסיף ביצים")
+        assertEquals(VoiceCommand.Remove(listOf("ביצים")), VoiceCommands.parse("תמחק את זה", added))
+        // without a sentence before, the same words are an add
+        assertEquals(VoiceCommand.Add(listOf("לחם")), VoiceCommands.parse("וגם לחם"))
+    }
 }

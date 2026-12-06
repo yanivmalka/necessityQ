@@ -33,6 +33,7 @@ import { downloadTzameret, snapshotStats } from "./nutrition";
 import { DAILY_LIMIT, DEFAULT_MODEL, cacheKey, dayKey, readWithGemini, validateRequest } from "./interpret";
 import { baselineCacheKey, estimateWithGemini, validateBaselineRequest } from "./baseline";
 import { withBusyRetry } from "./gemini";
+import { VOICE_DAILY_LIMIT, validateVoiceRequest, voiceWithGemini } from "./voice";
 import { RECEIPT_DAILY_LIMIT, readReceiptFrom, readReceiptWithGemini, validateRequest as validateReceiptRequest } from "./receipt";
 import { fetchReceiptLink, validateLinkRequest } from "./receiptLink";
 import { STARTER_DAILY_LIMIT, starterCacheKey, starterWithGemini, validateStarterRequest } from "./starter";
@@ -436,6 +437,45 @@ export const interpretItems = onCall(
     await cached.set({ text, people: people ?? null, items, model, at: FieldValue.serverTimestamp() });
     logger.info("interpret", { householdId, items: items.length });
     return { items, cached: false };
+  },
+);
+
+/**
+ * העוזר הקולי: a sentence the app could not follow, with the list and the conversation so far, answered by Gemini
+ * with the changes to make and what to say back (see voice.ts). Members of the household only; a daily limit.
+ */
+export const voiceAssistant = onCall(
+  { memory: "256MiB", timeoutSeconds: 60, invoker: "public" },
+  async (req) => {
+    if (!req.auth) throw new HttpsError("unauthenticated", "sign in first");
+    if (!geminiKey()) throw new HttpsError("failed-precondition", "GEMINI_API_KEY is not set");
+    const request = validateVoiceRequest(req.data);
+    if (typeof request === "string") throw new HttpsError("invalid-argument", request);
+    const household = db.doc(`households/${request.householdId}`);
+    const members = ((await household.get()).get("members") as string[] | undefined) ?? [];
+    if (!members.includes(req.auth.uid)) throw new HttpsError("permission-denied", "not a member");
+
+    const usage = household.collection("usage").doc(`voice-${dayKey(new Date())}`);
+    const allowed = await db.runTransaction(async (tx) => {
+      const count = ((await tx.get(usage)).get("count") as number | undefined) ?? 0;
+      if (count >= VOICE_DAILY_LIMIT) return false;
+      tx.set(usage, { count: count + 1 }, { merge: true });
+      return true;
+    });
+    if (!allowed) throw new HttpsError("resource-exhausted", "daily limit reached");
+
+    const ai = gemini();
+    try {
+      const { result } = await withBusyRetry(geminiModel(), (m) => voiceWithGemini(ai, m, request));
+      if (!result) throw new HttpsError("unavailable", "no answer");
+      // nothing said is kept: only how many actions came back
+      logger.info("voice", { householdId: request.householdId, actions: result.actions.length });
+      return result;
+    } catch (e) {
+      if (e instanceof HttpsError) throw e;
+      logger.error("voice failed", { householdId: request.householdId, error: e instanceof Error ? e.message : String(e) });
+      throw new HttpsError("unavailable", "could not answer right now");
+    }
   },
 );
 

@@ -1,0 +1,65 @@
+import { describe, expect, it } from "vitest";
+import { MAX_HISTORY, MAX_LIST_LINES, MAX_SENTENCE, parseVoiceAnswer, validateVoiceRequest, voiceUserMessage } from "../src/voice";
+
+describe("voice assistant: requests", () => {
+  it("keeps the sentence, the list and the last exchanges", () => {
+    const r = validateVoiceRequest({
+      householdId: "h1",
+      sentence: "  מה צריך   לשקשוקה? ",
+      list: [{ name: "חלב", amount: "2 ליטר" }, { name: "" }, { name: "לחם", bought: true }],
+      history: Array.from({ length: 10 }, (_, i) => ({ said: `משפט ${i}`, answer: "בסדר" })),
+      people: 4,
+    });
+    expect(typeof r).toBe("object");
+    if (typeof r === "string") return;
+    expect(r.sentence).toBe("מה צריך לשקשוקה?");
+    expect(r.list).toEqual([
+      { name: "חלב", amount: "2 ליטר", bought: false, missing: false },
+      { name: "לחם", amount: null, bought: true, missing: false },
+    ]);
+    expect(r.history).toHaveLength(MAX_HISTORY);
+    expect(r.history[0].said).toBe("משפט 4");
+  });
+
+  it("refuses what it can't use, and trims a long list", () => {
+    expect(typeof validateVoiceRequest({ sentence: "חלב" })).toBe("string");
+    expect(typeof validateVoiceRequest({ householdId: "h1", sentence: " " })).toBe("string");
+    expect(typeof validateVoiceRequest({ householdId: "h1", sentence: "א".repeat(MAX_SENTENCE + 1) })).toBe("string");
+    const r = validateVoiceRequest({ householdId: "h1", sentence: "מה ברשימה", list: Array.from({ length: 200 }, (_, i) => ({ name: `פריט ${i}` })) });
+    expect(typeof r !== "string" && r.list.length).toBe(MAX_LIST_LINES);
+  });
+
+  it("what was said and the list are fenced as data", () => {
+    const r = validateVoiceRequest({ householdId: "h1", sentence: "תוסיף", list: [{ name: "חלב", missing: true }] });
+    if (typeof r === "string") throw new Error(r);
+    const m = voiceUserMessage(r);
+    expect(m).toContain("<said>תוסיף</said>");
+    expect(m).toContain("- חלב [missing]");
+    expect(m).toContain("(this is the first sentence)");
+  });
+});
+
+describe("voice assistant: answers", () => {
+  it("reads actions, drops unknown kinds and duplicates", () => {
+    const a = parseVoiceAnswer(JSON.stringify({
+      reply: " הוספתי עגבניות וביצים. ",
+      end: false,
+      actions: [
+        { kind: "add", name: "עגבניות", variant: "", amount: 0, unit: "none", category: "PRODUCE" },
+        { kind: "add", name: "עגבניות", variant: "", amount: 0, unit: "none", category: "PRODUCE" },
+        { kind: "delete_everything", name: "חלב" },
+        { kind: "remove", name: "מלפפונים", variant: "", amount: 0, unit: "none", category: "PRODUCE" },
+      ],
+    }));
+    expect(a?.reply).toBe("הוספתי עגבניות וביצים.");
+    expect(a?.actions.map((x) => `${x.kind}:${x.item.name}`)).toEqual(["add:עגבניות", "remove:מלפפונים"]);
+    expect(a?.actions[0].item.amount).toBeNull();
+  });
+
+  it("nothing usable is null", () => {
+    expect(parseVoiceAnswer(undefined)).toBeNull();
+    expect(parseVoiceAnswer("not json")).toBeNull();
+    expect(parseVoiceAnswer(JSON.stringify({ reply: "", actions: [], end: false }))).toBeNull();
+    expect(parseVoiceAnswer(JSON.stringify({ reply: "", actions: [], end: true }))?.end).toBe(true);
+  });
+});

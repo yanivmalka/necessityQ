@@ -283,6 +283,11 @@ class AppPrefs(context: Context) {
         get() = p.getBoolean("loud_mentions", true)
         set(v) = p.edit().putBoolean("loud_mentions", v).apply()
 
+    /** The voice assistant says its answers aloud (otherwise they are only shown). */
+    var voiceAssistantSpeaks: Boolean
+        get() = p.getBoolean("voice_assistant_speaks", true)
+        set(v) = p.edit().putBoolean("voice_assistant_speaks", v).apply()
+
     /** Playback speed of voice messages (1, 1.5 or 2). */
     var voiceSpeed: Float
         get() = p.getFloat("voice_speed", 1f)
