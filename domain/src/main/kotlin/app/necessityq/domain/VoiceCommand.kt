@@ -183,7 +183,7 @@ object VoiceCommands {
     private val pronouns: Set<String> = listOf("זה", "זאת", "אותו", "אותה", "אותם", "אותן", "האלה", "הזה", "הזאת", "אלה", "הכל", "הכול").map(HebrewText::matchKey).toSet()
 
     /** The names a command is about, for "it" in the next sentence. */
-    private fun namesOf(command: VoiceCommand?): List<String> = when (command) {
+    internal fun namesOf(command: VoiceCommand?): List<String> = when (command) {
         is VoiceCommand.Add -> command.entries
         is VoiceCommand.Bought -> command.names
         is VoiceCommand.Remove -> command.names

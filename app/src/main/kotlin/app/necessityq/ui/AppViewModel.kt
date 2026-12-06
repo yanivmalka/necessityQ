@@ -170,13 +170,45 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
      * Its changes go through the same operations as touch ones; what it could not follow is asked of the model
      * ([AppContainer.voiceBrain]). Null when there is no household.
      *
-     * The conversation and what was said in it are kept here, not in the window, so closing the
-     * assistant and opening it again goes on with the same conversation (#125); a new one starts after
-     * [VOICE_KEEP_MS] of quiet, in another household, or with [newVoiceSession].
+     * The conversation is kept here, not in the window, so closing the assistant and opening it again goes on with
+     * the same conversation (#125); a new one (what the assistant remembers of what was said) starts after
+     * [VOICE_KEEP_MS] of quiet, in another household, or with [newVoiceSession]. What was said stays as a chat in
+     * any case: saved on the phone per household ([app.necessityq.domain.VoiceChatLog]) until "מחיקת השיחה".
      */
     class VoiceSession(val householdId: String, val conversation: app.necessityq.domain.VoiceConversation) {
         val bubbles = androidx.compose.runtime.mutableStateListOf<Bubble>()
         var lastUsedMillis: Long = System.currentTimeMillis()
+    }
+
+    private fun voiceChatFile(hid: String) =
+        java.io.File(java.io.File(container.appContext.filesDir, "voice_chat").apply { mkdirs() }, "${hid.replace(Regex("[^A-Za-z0-9_-]"), "_")}.json")
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val voiceChatWrites = kotlinx.coroutines.Dispatchers.IO.limitedParallelism(1)
+
+    private fun loadVoiceChat(hid: String): List<Bubble> = runCatching {
+        val file = voiceChatFile(hid)
+        if (!file.exists()) emptyList()
+        else app.necessityq.domain.VoiceChatLog.decode(file.readText()).map { Bubble(it.mine, it.text, it.at) }
+    }.getOrDefault(emptyList())
+
+    /** Saves the chat of [session] on the phone (in the background; the newest [app.necessityq.domain.VoiceChatLog.MAX]). */
+    fun saveVoiceChat(session: VoiceSession) {
+        val entries = session.bubbles.map { app.necessityq.domain.VoiceChatEntry(it.mine, it.text, it.at) }
+        val file = voiceChatFile(session.householdId)
+        // one write at a time, in order: an older save never lands after a newer one (or after a delete)
+        viewModelScope.launch(voiceChatWrites) {
+            runCatching { file.writeText(app.necessityq.domain.VoiceChatLog.encode(entries)) }
+        }
+    }
+
+    /** Deletes the saved chat and starts a new conversation. */
+    fun clearVoiceChat(): VoiceSession? {
+        val (hid, _, _) = ctx() ?: return null
+        val file = voiceChatFile(hid)
+        viewModelScope.launch(voiceChatWrites) { runCatching { file.delete() } }
+        voiceSession = null
+        return newVoiceSession(hid, keepChat = false)
     }
 
     private var voiceSession: VoiceSession? = null
@@ -194,11 +226,17 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
     /** Forgets the conversation and starts a new one ("שיחה חדשה"). */
     fun newVoiceSession(): VoiceSession? = ctx()?.let { (hid, _, _) -> newVoiceSession(hid) }
 
-    private fun newVoiceSession(hid: String): VoiceSession {
+    /** A new conversation; the chat so far stays above it ([keepChat]), and the greeting fits the moment. */
+    private fun newVoiceSession(hid: String, keepChat: Boolean = true): VoiceSession {
         val conversation = app.necessityq.domain.VoiceConversation(hid, voiceOps, container.voiceBrain) { container.service.householdPeople(hid) }
+        val before = if (!keepChat) emptyList() else voiceSession?.takeIf { it.householdId == hid }?.bubbles?.toList() ?: loadVoiceChat(hid)
+        val hour = java.time.LocalTime.now().hour
+        val greeting = runCatching { conversation.greeting(hour) }.getOrDefault(app.necessityq.domain.VoiceReplies.GREETING)
         return VoiceSession(hid, conversation).also {
-            it.bubbles += Bubble(mine = false, text = app.necessityq.domain.VoiceReplies.GREETING)
+            it.bubbles += before
+            it.bubbles += Bubble(mine = false, text = greeting)
             voiceSession = it
+            saveVoiceChat(it)
         }
     }
 

@@ -77,11 +77,10 @@ data class ItemIdentity(
         fun fromText(raw: String): ItemIdentity {
             val parts = parts(raw)
             val unbranded = Catalog.stripBrands(parts.text)
-            val exact = Catalog.lookup(unbranded)
-            val def = exact ?: Catalog.bestContainedMatch(unbranded)
-            // An exact alias collapses to the canonical spelling ("קוטג" → "קוטג'");
-            // otherwise keep the user's wording, which may be more specific than the catalogue.
-            val name = exact?.name ?: unbranded
+            val def = Catalog.lookup(unbranded) ?: Catalog.bestContainedMatch(unbranded)
+            // An exact alias collapses to the canonical spelling ("קוטג" → "קוטג'"); a kind ("ספגטי") or anything
+            // else keeps the user's wording, which may be more specific than the catalogue (#127).
+            val name = Catalog.canonicalName(unbranded) ?: unbranded
             return ItemIdentity(
                 name = name.ifBlank { HebrewText.clean(raw) },
                 variant = parts.variant,

@@ -24,13 +24,13 @@ object PackSizes {
 
     /**
      * Every catalogue item that is sold in fixed packs and that a recipe can ask for by weight, volume or count.
-     * Keyed by the catalogue's name ([Catalog.items]); aliases ("שמן קנולה", "ספגטי") reach it through [Catalog.lookup].
+     * Keyed by the catalogue's name ([Catalog.items]); aliases and kinds ("ספגטי") reach it through [Catalog.lookup].
      * Sizes are the ones on Israeli shelves; to change what the app rounds to, change them here.
      */
     private val rules: Map<String, Rule> = listOf(
         // חלב וביצים
         "חלב" to v(1000, 1500, 2000, head = true), "שמנת מתוקה" to v(250, 500), "שמנת חמוצה" to w(200), "קוטג'" to w(250, 500),
-        "חמאה" to w(200), "גבינה לבנה" to w(250, 500), "גבינת שמנת" to w(200), "מוצרלה" to w(200, 400),
+        "חמאה" to w(200), "גבינה לבנה" to w(250, 500), "לבנה" to w(250, 500), "גבינת שמנת" to w(200), "מוצרלה" to w(200, 400),
         "יוגורט" to w(200, 500), "לבן" to w(200, 500, 1000), "ביצים" to c(6, 12, 30), "ביצה" to c(6, 12, 30),
         // מזווה
         "קמח" to w(1000, head = true), "סוכר" to w(1000, head = true), "סוכר חום" to w(500), "אבקת סוכר" to w(500),
@@ -47,7 +47,7 @@ object PackSizes {
         "פיתות" to c(6, 10), "טורטיות" to c(6, 8, 10),
         // משקאות
         "מים מינרליים" to v(500, 1500), "סודה" to v(1500), "מיץ" to v(1000, 1500), "משקה קל" to v(1500, 2000),
-        "מיץ ענבים" to v(750, 1000),
+        "מיץ ענבים" to v(750, 1000), "יין" to v(750),
         // קפואים
         "ירקות קפואים" to w(400, 800), "גלידה" to v(500, 1000),
     ).associate { (name, rule) -> HebrewText.matchKey(name) to rule }
@@ -70,7 +70,7 @@ object PackSizes {
         "סבון ידיים", "שמפו", "משחת שיניים", "מברשות שיניים", "דאודורנט", "חיתולים", "מגבונים", "תמ\"ל",
         // added for the quick-add search
         "חצילים", "כרוב", "כרובית", "ברוקולי", "פטריות", "בצל ירוק", "שמיר", "נענע", "סלק", "ענבים", "אבטיח", "מלון",
-        "אגסים", "תותים", "קלמנטינות", "אפרסקים", "שזיפים", "קיווי", "מנגו",
+        "אגסים", "תותים", "קלמנטינות", "אפרסקים", "שזיפים", "קיווי", "מנגו", "שעועית ירוקה",
         "שוקו", "מרגרינה", "עוגה", "באגט",
         "שוקיים", "כנפיים", "פרגיות", "עוף שלם", "כבד עוף", "המבורגר", "קבב", "פילה דג",
         "פלפל שחור", "פפריקה", "כמון", "חומץ", "חרדל", "ריבה", "זיתים", "מלפפונים חמוצים", "תירס", "פירורי לחם",

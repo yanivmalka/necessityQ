@@ -89,7 +89,7 @@ class VoiceConversationTest {
     fun `adds, follows on, and undoes`() = runBlocking {
         val list = FakeList()
         val talk = VoiceConversation("h", list, brain = null)
-        assertEquals("הוספתי חלב ולחם.", talk.respond("תוסיף חלב ולחם").text)
+        assertEquals("הוספתי חלב ולחם. מה עוד?", talk.respond("תוסיף חלב ולחם").text)
         talk.respond("וגם ביצים")
         assertEquals(listOf("חלב", "לחם", "ביצים"), list.open())
         assertEquals(VoiceReplies.UNDONE, talk.respond("תבטל").text)
@@ -104,7 +104,7 @@ class VoiceConversationTest {
         val list = FakeList("חלב")
         val talk = VoiceConversation("h", list, brain = null)
         assertEquals("כן, חלב ברשימה. לחם לא ברשימה. להוסיף?", talk.respond("יש חלב ולחם ברשימה?").text)
-        assertEquals("הוספתי לחם.", talk.respond("כן").text)
+        assertEquals("הוספתי לחם. מה עוד?", talk.respond("כן").text)
         assertEquals(listOf("חלב", "לחם"), list.open())
         // a "yes" with nothing offered adds nothing
         assertEquals(VoiceReplies.WHAT_ELSE, talk.respond("כן").text)
@@ -138,7 +138,7 @@ class VoiceConversationTest {
         assertTrue(brain.asked.isEmpty())
         assertEquals("לשקשוקה הוספתי עגבניות וביצים.", talk.respond("מה צריך לשקשוקה?").text)
         assertEquals(listOf("חלב", "לחם", "עגבניות", "ביצים"), list.open())
-        assertEquals(listOf(VoiceExchange("תוסיף לחם", "הוספתי לחם.")), brain.asked.single().second)
+        assertEquals(listOf(VoiceExchange("תוסיף לחם", "הוספתי לחם. מה עוד?")), brain.asked.single().second)
         // the model's adds are undone like any other
         talk.respond("תבטל")
         assertEquals(listOf("חלב", "לחם"), list.open())
@@ -326,7 +326,7 @@ class VoiceConversationTest {
         // the model could not be reached: the same, on the phone
         val other = FakeList()
         val offline = VoiceConversation("h", other, FakeBrain(emptyMap()))
-        assertEquals("הוספתי חלב.", offline.respond("אממ תוסיף חלב").text)
+        assertEquals("הוספתי חלב. מה עוד?", offline.respond("אממ תוסיף חלב").text)
         assertEquals(listOf("חלב"), other.open())
     }
 
@@ -406,5 +406,54 @@ class VoiceConversationTest {
         assertEquals("PRODUCE", state.list.single().category)
         assertEquals("חלב", state.usual.single().name)
         assertEquals("ביצים", state.due.single().name)
+    }
+
+    @Test
+    fun `products one after another get short answers`() = runBlocking {
+        val talk = VoiceConversation("h", FakeList(), brain = null)
+        assertEquals("הוספתי חלב. מה עוד?", talk.respond("חלב").text)
+        assertEquals("רשמתי לחם.", talk.respond("לחם").text)
+        assertEquals("ביצים, נרשם.", talk.respond("ביצים").text)
+        assertEquals("גם עגבניות.", talk.respond("עגבניות").text)
+        talk.respond("מה ברשימה")
+        assertEquals("הוספתי מלפפונים. מה עוד?", talk.respond("מלפפונים").text)
+    }
+
+    @Test
+    fun `what is already on the list is said so`() = runBlocking {
+        val list = FakeList("חלב")
+        val talk = VoiceConversation("h", list, brain = null)
+        assertEquals("חלב כבר ברשימה.", talk.respond("תוסיף חלב").text)
+        assertEquals("עדכנתי את הכמות של חלב.", talk.respond("תוסיף 2 חלב").text)
+        assertEquals("הוספתי לחם. חלב כבר ברשימה. מה עוד?", talk.respond("תוסיף לחם וחלב").text)
+    }
+
+    @Test
+    fun `in the shop, what was bought and is added again is said so`() = runBlocking {
+        val list = FakeList("חלב", "לחם")
+        list.shop = true
+        val talk = VoiceConversation("h", list, brain = null)
+        assertEquals("סימנתי כנקנה: חלב. נשאר עוד פריט אחד.", talk.respond("קניתי חלב").text)
+        assertEquals("חלב כבר נקנה בקנייה הזו, הוספתי שוב. מה עוד?", talk.respond("תוסיף חלב").text)
+    }
+
+    @Test
+    fun `after the last one bought, it offers to finish`() = runBlocking {
+        val list = FakeList("חלב", "לחם")
+        list.shop = true
+        val talk = VoiceConversation("h", list, brain = null)
+        assertEquals("סימנתי כנקנה: חלב ולחם. זה היה האחרון ברשימה. לסיים את הקנייה?", talk.respond("קניתי חלב ולחם").text)
+        talk.respond("כן")
+        assertEquals(1, list.finished)
+    }
+
+    @Test
+    fun `the greeting fits the hour and the list`() {
+        val list = FakeList("חלב", "לחם")
+        val talk = VoiceConversation("h", list, brain = null)
+        assertEquals("בוקר טוב. ברשימה 2 פריטים. מה להוסיף?", talk.greeting(8))
+        assertEquals("ערב טוב. הרשימה ריקה. מה להוסיף?", VoiceConversation("h", FakeList(), brain = null).greeting(20))
+        list.shop = true
+        assertEquals("שלום. נשארו 2 פריטים לקנות. מה קנית?", talk.greeting(23))
     }
 }
