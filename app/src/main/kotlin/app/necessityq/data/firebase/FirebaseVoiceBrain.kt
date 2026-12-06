@@ -79,7 +79,7 @@ class FirebaseVoiceBrain(private val functions: FirebaseFunctions) : VoiceBrain 
                 text,
             )
         }
-        return VoiceTurn(actions, (data["reply"] as? String).orEmpty(), data["end"] == true)
+        return VoiceTurn(actions, (data["reply"] as? String).orEmpty(), data["end"] == true, ignored = data["ignored"] == true)
     }
 
     private companion object {

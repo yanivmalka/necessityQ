@@ -242,6 +242,8 @@ fun VoiceAssistantSheet(vm: AppViewModel, systemDialog: Boolean, onClose: () -> 
         phase = Phase.THINKING
         val reply = vm.voiceRespond(conversation, sentence)
         canUndo = reply.canUndo
+        // said to someone else in the room: nothing to answer, it goes on listening
+        if (reply.quiet) return false
         bubbles += Bubble(mine = false, text = reply.text)
         if (speaks) {
             phase = Phase.SPEAKING

@@ -256,4 +256,53 @@ class VoiceConversationTest {
         talk.respond("שיהיה לחלב הערה שלוש אחוז")
         assertEquals("3%", list.lines.single().note)
     }
+
+    @Test
+    fun `free talk goes to the model, even when the phone could read words of it`() = runBlocking {
+        val list = FakeList()
+        val brain = FakeBrain(mapOf(
+            "אממ תוסיף חלב, לא רגע, בעצם לחם" to VoiceTurn(listOf(VoiceAction(VoiceAction.Kind.ADD, item("לחם", "BAKERY"))), "הוספתי לחם.", end = false),
+        ))
+        val talk = VoiceConversation("h", list, brain)
+        assertEquals("הוספתי לחם.", talk.respond("אממ תוסיף חלב, לא רגע, בעצם לחם").text)
+        assertEquals(listOf("לחם"), list.open())
+        // a short command stays on the phone
+        talk.respond("תוסיף ביצים")
+        assertEquals(1, brain.asked.size)
+    }
+
+    @Test
+    fun `without the model, a correction still counts only the last thing said`() = runBlocking {
+        val list = FakeList()
+        val talk = VoiceConversation("h", list, brain = null)
+        talk.respond("תוסיף חלב, לא רגע, בעצם לחם")
+        assertEquals(listOf("לחם"), list.open())
+        // the model could not be reached: the same, on the phone
+        val other = FakeList()
+        val offline = VoiceConversation("h", other, FakeBrain(emptyMap()))
+        assertEquals("הוספתי חלב.", offline.respond("אממ תוסיף חלב").text)
+        assertEquals(listOf("חלב"), other.open())
+    }
+
+    @Test
+    fun `what was not said to the assistant is left alone, and stays in the conversation`() = runBlocking {
+        val list = FakeList("חלב")
+        val brain = FakeBrain(mapOf(
+            "ילדים, לבוא לאכול כי האוכל מתקרר" to VoiceTurn(
+                listOf(VoiceAction(VoiceAction.Kind.ADD, item("אוכל"))), "", end = false, ignored = true,
+            ),
+            "תוסיף לחם כי נגמר" to VoiceTurn(listOf(VoiceAction(VoiceAction.Kind.ADD, item("לחם", "BAKERY"))), "הוספתי לחם.", end = false),
+        ))
+        val talk = VoiceConversation("h", list, brain)
+        val reply = talk.respond("ילדים, לבוא לאכול כי האוכל מתקרר")
+        assertTrue(reply.quiet)
+        assertEquals("", reply.text)
+        assertFalse(reply.end)
+        assertEquals(listOf("חלב"), list.open())
+        talk.respond("תוסיף לחם כי נגמר")
+        assertEquals(
+            VoiceExchange("ילדים, לבוא לאכול כי האוכל מתקרר", VoiceReplies.NOT_FOR_ME),
+            brain.asked.last().second.single(),
+        )
+    }
 }

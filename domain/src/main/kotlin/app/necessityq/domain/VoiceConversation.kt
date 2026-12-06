@@ -21,8 +21,11 @@ data class VoiceAction(val kind: Kind, val item: InterpretedItem, val text: Stri
     }
 }
 
-/** The model's answer to one sentence: what to do, what to say back, and whether the conversation is over. */
-data class VoiceTurn(val actions: List<VoiceAction>, val reply: String, val end: Boolean)
+/**
+ * The model's answer to one sentence: what to do, what to say back, and whether the conversation is over. [ignored]:
+ * the sentence was not said to the assistant (talk with someone in the room, the television), so nothing is done or said.
+ */
+data class VoiceTurn(val actions: List<VoiceAction>, val reply: String, val end: Boolean, val ignored: Boolean = false)
 
 /**
  * Port: the assistant's understanding of what the phone's own reading can't follow ("מה צריך לשקשוקה?", "תוריד את
@@ -83,7 +86,14 @@ interface VoiceListOps {
  * What the assistant answers: [text] is shown and spoken; [end] closes the conversation after it is said, and
  * [open] is the screen to show then.
  */
-data class VoiceReply(val text: String, val end: Boolean = false, val canUndo: Boolean = false, val open: VoiceScreen? = null)
+data class VoiceReply(
+    val text: String,
+    val end: Boolean = false,
+    val canUndo: Boolean = false,
+    val open: VoiceScreen? = null,
+    /** Nothing to say: what was heard was not said to the assistant, so it keeps listening. */
+    val quiet: Boolean = false,
+)
 
 /**
  * A conversation with the voice assistant: it remembers what was said ("וגם לחם", "תמחק את זה"), asks before adding
@@ -129,7 +139,8 @@ class VoiceConversation(
     /** The answer to [sentence]; the app changes before it returns. */
     suspend fun respond(sentence: String): VoiceReply {
         val reply = answer(sentence.trim())
-        history.addLast(VoiceExchange(sentence.trim(), reply.text))
+        // what was not said to the assistant stays in the conversation too: it can be what the next sentence means
+        history.addLast(VoiceExchange(sentence.trim(), if (reply.quiet) VoiceReplies.NOT_FOR_ME else reply.text))
         while (history.size > HISTORY) history.removeFirst()
         return reply.copy(canUndo = canUndo)
     }
@@ -138,7 +149,17 @@ class VoiceConversation(
         if (sentence.isBlank()) return VoiceReply(VoiceReplies.NOT_UNDERSTOOD)
         val asked = pending
         pending = null
-        val command = VoiceCommands.parse(sentence, previous)
+        val model = brain
+        // free talk ("אממ תוסיף חלב, לא רגע, בעצם לחם כי באים אורחים") is the model's to understand: what is asked,
+        // what is only thought aloud or said to someone else, and what to leave
+        if (model != null && VoiceCommands.isTalk(sentence)) {
+            val turn = runCatching {
+                model.understand(householdId, sentence, stateForModel(), history.toList(), people())
+            }.getOrNull()
+            if (turn != null) return apply(turn)
+        }
+        // without the model, the last thing said after a correction counts
+        val command = VoiceCommands.parse(VoiceCommands.lastSaid(sentence), previous)
             ?: if (asked != null && HebrewText.matchKey(sentence) in bareYes) VoiceCommand.Yes else null
 
         when (command) {
@@ -178,8 +199,7 @@ class VoiceConversation(
             is VoiceCommand.Remove -> VoiceCommands.resolve(command.names, ops.lines().filter { it.status != LineStatus.REMOVED }).notFound.isNotEmpty()
             else -> false
         }
-        val model = brain
-        if (unclear && model != null) {
+        if (unclear && model != null && !VoiceCommands.isTalk(sentence)) {
             val turn = runCatching {
                 model.understand(householdId, sentence, stateForModel(), history.toList(), people())
             }.getOrNull()
@@ -359,6 +379,7 @@ class VoiceConversation(
 
     /** Carries out the model's turn; its reply is said, and what could not be done is added to it. */
     private suspend fun apply(turn: VoiceTurn): VoiceReply {
+        if (turn.ignored) return VoiceReply("", quiet = true)
         val steps = mutableListOf<Step>()
         val notFound = mutableListOf<String>()
         val addedNames = mutableListOf<String>()
@@ -483,6 +504,8 @@ object VoiceReplies {
     const val NOT_UNDERSTOOD = "לא הבנתי. אפשר להגיד למשל: תוסיף חלב ושני לחמים."
     const val NOT_AVAILABLE = "לא הבנתי, והעוזר החכם לא זמין כרגע. אפשר להגיד למשל: תוסיף חלב."
     const val WHAT_ELSE = "מה עוד?"
+    /** In the conversation the model is shown: a sentence that was not said to the assistant, left alone. */
+    const val NOT_FOR_ME = "(לא נאמר לי, לא עשיתי כלום)"
     const val OK_NOT_DONE = "בסדר, לא נגעתי."
     const val BYE = "בשמחה. להתראות!"
     const val UNDONE = "ביטלתי."

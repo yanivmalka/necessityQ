@@ -70,12 +70,16 @@ object VoiceCommands {
             put(HebrewText.matchKey(w), Kind.MISSING)
     }
 
+    /** Sounds and words of thinking aloud, which are not part of what is asked ("אממ תוסיף חלב"). */
+    private val hesitations: Set<String> =
+        listOf("אממ", "אמממ", "אמ", "אהה", "אההה", "אה", "אהם", "אמם", "הממ", "כאילו", "נו", "יעני", "שנייה").map(HebrewText::matchKey).toSet()
+
     /** Words around the items that are not part of them ("את", "לי", "מהרשימה", "כנקנה"). */
     private val fillers: Set<String> = listOf(
         "את", "לי", "בבקשה", "גם", "אני", "אנחנו", "לנו", "עוד", "וגם", "יש", "כבר", "בבית",
         "לרשימה", "מהרשימה", "ברשימה", "רשימה", "הרשימה", "שלי", "לרשימת", "מרשימת", "הקניות", "קניות",
         "כנקנה", "כנקנו", "כקנוי", "כחסר", "כחסרה", "כחסרים", "כנגמר", "כנגמרו",
-    ).map(HebrewText::matchKey).toSet()
+    ).map(HebrewText::matchKey).toSet() + hesitations
 
     private val vocabulary by lazy { ItemSearch.vocabulary(emptyList()) }
 
@@ -279,7 +283,64 @@ object VoiceCommands {
         return namesOf(previous)
     }
 
-    private val polite: Set<String> = listOf("בבקשה", "תודה", "אז", "טוב", "אוקיי", "אוקי", "רגע", "יופי").map(HebrewText::matchKey).toSet()
+    private val polite: Set<String> = listOf("בבקשה", "תודה", "אז", "טוב", "אוקיי", "אוקי", "רגע", "יופי").map(HebrewText::matchKey).toSet() + hesitations
+
+    /** Words after which only what follows counts ("תוסיף חלב, לא רגע, בעצם לחם": the bread). */
+    private val corrections: List<List<String>> = listOf(
+        "בעצם", "סליחה", "התכוונתי", "כלומר", "לא רגע", "רגע לא", "לא לא", "אה לא", "טעיתי", "לא משנה", "תתקן", "תתקני",
+    ).map { w -> w.split(' ').map(HebrewText::matchKey) }
+
+    /**
+     * What counts of [sentence] when the speaker corrected themself on the way: the words after the last correction,
+     * with the verb said before it when none follows ("תוסיף חלב, לא רגע, בעצם לחם" → "תוסיף לחם"). The sentence as
+     * is when there is no correction, or nothing after it.
+     */
+    fun lastSaid(sentence: String): String {
+        val tokens = sentence.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+        val keys = tokens.map { HebrewText.matchKey(it.trim(',', '.', '!', '?')) }
+        var cut = -1
+        for (i in keys.indices) for (c in corrections) {
+            if (i + c.size <= keys.size && keys.subList(i, i + c.size) == c) cut = maxOf(cut, i + c.size)
+        }
+        if (cut <= 0 || cut >= tokens.size) return sentence
+        // "בעצם, לא, לחם": what is left of the correction itself
+        val tail = tokens.drop(cut).dropWhile { HebrewText.matchKey(it.trim(',', '.', '!', '?')).let { k -> k == "לא" || k in hesitations || k.isEmpty() } }
+        if (tail.isEmpty()) return sentence
+        val head = tokens.take(cut)
+        val verb = head.firstOrNull { verbs.containsKey(HebrewText.matchKey(it.trim(',', '.', '!', '?'))) }?.trim(',', '.', '!', '?')
+        val tailHasVerb = tail.take(4).any { verbs.containsKey(HebrewText.matchKey(it.trim(',', '.', '!', '?'))) }
+        return (listOfNotNull(verb.takeUnless { tailHasVerb }) + tail).joinToString(" ")
+    }
+
+    /** Words that tell a sentence is talk, not a short command: a reason, a condition, an exception, a plan. */
+    private val talkWords: Set<String> = listOf(
+        "אבל", "חוץ", "מלבד", "בלי", "במקום", "כי", "אם", "בשביל", "בגלל", "מחר", "אורחים", "שבוע", "בשבת", "לשבת",
+        "אולי", "נראה", "חושב", "חושבת", "כדאי", "תזכיר", "תזכירי", "כמו", "פעם", "שוב", "ככה",
+    ).map(HebrewText::matchKey).toSet()
+
+    /** The longest sentence kept as a short command; anything longer is talk. */
+    private const val SHORT_COMMAND = 8
+
+    /**
+     * True when [sentence] is free talk rather than a short command: the speaker thinks aloud ("אממ"), corrects
+     * themself ("לא רגע, בעצם"), gives a reason or an exception ("כי באים אורחים", "חוץ מהלחם"), mixes two kinds
+     * of change ("קניתי חלב ותוסיף לחם"), or just talks at length. Such a sentence is for the model to understand
+     * (what is asked, what to leave), not for the phone's word-by-word reading. Short whole commands ("מה ברשימה",
+     * "זהו", "כן") are never talk.
+     */
+    fun isTalk(sentence: String): Boolean {
+        val tokens = HebrewText.clean(sentence).replace(Regex("[.!?,]"), " ").split(' ').filter { it.isNotBlank() }
+        if (tokens.isEmpty()) return false
+        val keys = tokens.map(HebrewText::matchKey)
+        if (whole.containsKey(keys.joinToString(" "))) return false
+        if (keys.size > SHORT_COMMAND) return true
+        if (keys.any { it in hesitations || it in talkWords }) return true
+        if (corrections.any { c -> keys.windowed(c.size).any { it == c } }) return true
+        // "לא" after the start: "תוסיף חלב לא לחם", "קניתי הכול חוץ... לא את הביצים"
+        if (keys.drop(1).any { it == "לא" || it == "ולא" }) return true
+        val kinds = keys.mapNotNull { k -> verbs[k] ?: verbs[k.removePrefix("ו")] }.toSet()
+        return kinds.size > 1
+    }
 
     /** A sentence that starts with one of these is a question, not items to add. */
     private val questionWords: Set<String> = listOf(

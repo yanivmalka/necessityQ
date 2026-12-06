@@ -100,4 +100,33 @@ class VoiceCommandTest {
         assertEquals(VoiceCommand.Open(VoiceScreen.SETTINGS), VoiceCommands.parse("לך להגדרות"))
         assertEquals(VoiceCommand.Open(VoiceScreen.MESSAGES), VoiceCommands.parse("תפתח את הצ'אט פוד"))
     }
+
+    @Test
+    fun `a correction keeps only what was said last`() {
+        assertEquals("תוסיף לחם", VoiceCommands.lastSaid("תוסיף חלב, לא רגע, בעצם לחם"))
+        assertEquals("קניתי קוטג'", VoiceCommands.lastSaid("קניתי גבינה, סליחה, התכוונתי קוטג'"))
+        assertEquals("תמחק את הבננות", VoiceCommands.lastSaid("תוסיף בננות, בעצם תמחק את הבננות"))
+        assertEquals("תוסיף חלב ולחם", VoiceCommands.lastSaid("תוסיף חלב ולחם"))
+        // nothing after the correction: the sentence as it was
+        assertEquals("תוסיף חלב, בעצם", VoiceCommands.lastSaid("תוסיף חלב, בעצם"))
+        assertEquals(VoiceCommand.Add(listOf("לחם")), VoiceCommands.parse(VoiceCommands.lastSaid("תוסיף חלב, לא רגע, בעצם לחם")))
+    }
+
+    @Test
+    fun `thinking aloud is not a product`() {
+        assertEquals(VoiceCommand.Add(listOf("חלב")), VoiceCommands.parse("אממ תוסיף חלב"))
+        assertEquals(VoiceCommand.Add(listOf("חלב")), VoiceCommands.parse("תוסיף אה חלב"))
+    }
+
+    @Test
+    fun `free talk is told from a short command`() {
+        for (s in listOf(
+            "תוסיף חלב", "קניתי לחם ועגבניות", "מה ברשימה?", "זהו", "כן", "תבטל", "תבנה רשימה לשבוע", "נגמר החלב",
+            "תפתח את המחירים", "2 קוטג' 5%",
+        )) assertEquals(s, false, VoiceCommands.isTalk(s))
+        for (s in listOf(
+            "אממ תוסיף חלב", "תוסיף חלב, לא רגע, בעצם לחם", "קניתי הכול חוץ מהביצים", "תוסיף פסטה כי באים אורחים מחר",
+            "קניתי חלב ותוסיף לחם", "תוסיף חלב לא לחם", "אתמול קנינו חלב והוא היה חמוץ אז אולי ניקח אחר",
+        )) assertEquals(s, true, VoiceCommands.isTalk(s))
+    }
 }

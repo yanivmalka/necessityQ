@@ -86,3 +86,28 @@ describe("voice assistant: answers", () => {
     expect(parseVoiceAnswer(JSON.stringify({ reply: "", actions: [], end: true }))?.end).toBe(true);
   });
 });
+
+describe("voice assistant: what was not said to it", () => {
+  it("an ignored sentence does and says nothing, whatever else came back", () => {
+    const a = parseVoiceAnswer(JSON.stringify({
+      ignored: true,
+      reply: "בתיאבון",
+      end: true,
+      actions: [{ kind: "add", name: "אוכל", variant: "", amount: 0, unit: "none", category: "OTHER" }],
+    }));
+    expect(a).toEqual({ actions: [], reply: "", end: false, ignored: true });
+  });
+
+  it("an answer is not ignored unless the model says so", () => {
+    const a = parseVoiceAnswer(JSON.stringify({ reply: "הוספתי לחם.", end: false, actions: [] }));
+    expect(a?.ignored).toBe(false);
+  });
+
+  it("the rules teach corrections, exceptions and side talk", async () => {
+    const { VOICE_SYSTEM_PROMPT, VOICE_JSON_SCHEMA } = await import("../src/voice");
+    expect(VOICE_SYSTEM_PROMPT).toContain("only the last version counts");
+    expect(VOICE_SYSTEM_PROMPT).toContain("חוץ מהביצים");
+    expect(VOICE_SYSTEM_PROMPT).toContain("set ignored true");
+    expect(VOICE_JSON_SCHEMA.required).toContain("ignored");
+  });
+});
