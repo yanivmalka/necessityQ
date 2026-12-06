@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -55,6 +56,7 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import app.necessityq.domain.VoiceHearing
 import app.necessityq.ui.icons.Icons
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
@@ -67,7 +69,8 @@ import kotlin.coroutines.resume
 
 /** What the ear brought back from one turn of listening. */
 private sealed interface Heard {
-    data class Said(val text: String) : Heard
+    /** The recognition's guesses of the sentence, its best first. */
+    data class Said(val guesses: List<String>) : Heard
     /** Nothing was said, or nothing understood. */
     data object Silence : Heard
     data class Failed(val message: String) : Heard
@@ -84,7 +87,7 @@ private class VoiceEar(private val context: Context) {
     val available: Boolean = SpeechRecognizer.isRecognitionAvailable(context)
 
     /** Listens for one sentence; [onPartial] gets the words as they are heard, [onLevel] the loudness. Main thread. */
-    suspend fun listen(onPartial: (String) -> Unit, onLevel: (Float) -> Unit): Heard = suspendCancellableCoroutine { cont ->
+    suspend fun listen(hints: List<String>, onPartial: (String) -> Unit, onLevel: (Float) -> Unit): Heard = suspendCancellableCoroutine { cont ->
         val r = recognizer ?: SpeechRecognizer.createSpeechRecognizer(context).also { recognizer = it }
         fun finish(heard: Heard) { if (cont.isActive) cont.resume(heard) }
         r.setRecognitionListener(object : RecognitionListener {
@@ -99,8 +102,7 @@ private class VoiceEar(private val context: Context) {
                     ?.takeIf { it.isNotBlank() }?.let(onPartial)
             }
             override fun onResults(results: Bundle?) {
-                val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim()
-                finish(if (text.isNullOrBlank()) Heard.Silence else Heard.Said(text))
+                finish(heardOf(results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)))
             }
             override fun onError(error: Int) = finish(
                 when (error) {
@@ -112,7 +114,7 @@ private class VoiceEar(private val context: Context) {
                 },
             )
         })
-        r.startListening(recognizeIntent(prompt = null).putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true))
+        r.startListening(recognizeIntent(prompt = null, hints).putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true))
         cont.invokeOnCancellation { main.post { recognizer?.cancel() } }
     }
 
@@ -125,12 +127,24 @@ private class VoiceEar(private val context: Context) {
     }
 }
 
-/** The speech recognition request: Hebrew, free speech, the best guess only. */
-private fun recognizeIntent(prompt: String?) = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+/**
+ * The speech recognition request: Hebrew, free speech, a few guesses to choose from ([VoiceHearing.best]), and from
+ * Android 13 the words to expect ([hints]: the household's items and the catalogue's), where the recognition takes them.
+ */
+private fun recognizeIntent(prompt: String?, hints: List<String>) = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
     putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
     putExtra(RecognizerIntent.EXTRA_LANGUAGE, "he-IL")
-    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, VoiceHearing.GUESSES)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && hints.isNotEmpty()) {
+        putStringArrayListExtra(RecognizerIntent.EXTRA_BIASING_STRINGS, ArrayList(hints))
+    }
     if (prompt != null) putExtra(RecognizerIntent.EXTRA_PROMPT, prompt)
+}
+
+/** The guesses that were heard, or silence when there are none. */
+private fun heardOf(guesses: List<String>?): Heard {
+    val said = guesses.orEmpty().map { it.trim() }.filter { it.isNotBlank() }
+    return if (said.isEmpty()) Heard.Silence else Heard.Said(said)
 }
 
 /** The assistant's voice: the phone's text-to-speech in Hebrew. Says nothing when the phone has no Hebrew voice. */
@@ -230,16 +244,16 @@ fun VoiceAssistantSheet(vm: AppViewModel, systemDialog: Boolean, onClose: () -> 
 
     val dialog = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val text = if (result.resultCode == Activity.RESULT_OK) {
-            result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.trim()
+            result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
         } else null
-        dialogResult.trySend(if (text.isNullOrBlank()) Heard.Silence else Heard.Said(text))
+        dialogResult.trySend(heardOf(text))
     }
 
     suspend fun listenOnce(): Heard = if (inApp) {
-        ear.listen(onPartial = { partial = it }, onLevel = { level = it })
+        ear.listen(conversation.hearingHints(), onPartial = { partial = it }, onLevel = { level = it })
     } else {
         try {
-            dialog.launch(recognizeIntent(prompt = "אפשר לדבר. למשל: תוסיף חלב ושני לחמים"))
+            dialog.launch(recognizeIntent(prompt = "אפשר לדבר. למשל: תוסיף חלב ושני לחמים", conversation.hearingHints()))
             dialogResult.receive()
         } catch (_: ActivityNotFoundException) {
             Heard.Failed("זיהוי דיבור לא זמין במכשיר הזה.")
@@ -278,7 +292,8 @@ fun VoiceAssistantSheet(vm: AppViewModel, systemDialog: Boolean, onClose: () -> 
             when (heard) {
                 is Heard.Said -> {
                     quiet = 0
-                    if (answer(heard.text)) return@LaunchedEffect
+                    // of the guesses, the one naming products of the list or the house ("שעועית", not "שעות")
+                    if (answer(conversation.choose(heard.guesses) ?: heard.guesses.first())) return@LaunchedEffect
                 }
                 Heard.Silence -> {
                     quiet++

@@ -176,6 +176,15 @@ class VoiceConversation(
     val canUndo: Boolean get() = undoSteps.isNotEmpty()
     val exchanges: List<VoiceExchange> get() = history.toList()
 
+    /** Of the recognition's guesses of one sentence, the one to answer: its items are products of the list or the house. */
+    fun choose(guesses: List<String>): String? = VoiceHearing.best(guesses, knownNow())
+
+    /** Words for the recognition to expect: what is on the list and what the household buys, then the catalogue. */
+    fun hearingHints(): List<String> = VoiceHearing.hints(ops.lines().map { it.name } + ops.known().map { it.name })
+
+    private fun knownNow(): Collection<ItemIdentity> =
+        ops.known() + ops.lines().map { ItemIdentity(it.name, it.variant, it.category) }
+
     /** The answer to [sentence]; the app changes before it returns. */
     suspend fun respond(sentence: String): VoiceReply {
         val reply = answer(sentence.trim())
