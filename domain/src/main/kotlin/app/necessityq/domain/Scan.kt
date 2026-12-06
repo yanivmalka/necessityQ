@@ -33,6 +33,36 @@ object Barcodes {
     fun same(a: String, b: String): Boolean = a.trimStart('0') == b.trimStart('0')
 }
 
+/** A branch whose price file a scan searched, and how many products it held. */
+data class SearchedBranch(val branchId: String, val products: Int)
+
+/** A product as an open product database (Open Food Facts) describes a barcode. */
+data class ExternalProduct(val name: String, val brand: String = "", val quantity: String = "") {
+    val title: String get() = listOf(name, brand, quantity).filter { it.isNotBlank() }.joinToString(" · ")
+}
+
+/**
+ * Open Food Facts, the open product database: the name of a barcode that is in no price file, so a scan still says what
+ * the product is (and finds the same kind of product at the branch). Only the barcode is sent.
+ */
+object OpenFoodFacts {
+    fun url(code: String) =
+        "https://world.openfoodfacts.org/api/v2/product/$code.json?fields=product_name,product_name_he,brands,quantity"
+
+    /** The product in an API answer, or null when the code is not known (or has no name). */
+    fun parse(json: String): ExternalProduct? = runCatching {
+        val root = kotlinx.serialization.json.Json.parseToJsonElement(json) as? kotlinx.serialization.json.JsonObject ?: return null
+        fun str(o: kotlinx.serialization.json.JsonObject?, key: String) =
+            (o?.get(key) as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { it.isString }?.content?.trim().orEmpty()
+        if ((root["status"] as? kotlinx.serialization.json.JsonPrimitive)?.content == "0") return null
+        val product = root["product"] as? kotlinx.serialization.json.JsonObject ?: return null
+        val name = str(product, "product_name_he").ifBlank { str(product, "product_name") }
+        if (name.isBlank()) return null
+        // "brands" is a comma separated list: the first is the maker
+        ExternalProduct(name, str(product, "brands").split(',').first().trim(), str(product, "quantity"))
+    }.getOrNull()
+}
+
 /** A scanned product found at one of the household's branches. */
 data class ScanHit(val branchId: String, val product: BranchProduct)
 
@@ -53,6 +83,12 @@ data class ScanResult(
     val alreadyPreferred: Boolean,
     /** is the price here reasonable, unusually high or low (null when there is nothing to compare with) */
     val verdict: PriceVerdict? = null,
+    /** the branches whose price files were searched, with how many products each had: "חיפשנו ב…" when not found */
+    val searched: List<SearchedBranch> = emptyList(),
+    /** not in any price file: what an open product database says the code is (name, brand, size) */
+    val external: ExternalProduct? = null,
+    /** not in any price file: products of the same kind at [branchId] (by the name from [external]), cheapest first */
+    val similar: List<BranchProduct> = emptyList(),
 ) {
     val product: BranchProduct? get() = here ?: elsewhere.firstOrNull()?.product
     val found: Boolean get() = product != null
@@ -143,6 +179,7 @@ object Scan {
         // the other branches' prices in this product's unit; those that can't be matched are not compared
         val verdict = here?.let { PriceVerdicts.of(it, elsewhere.mapNotNull { h -> PriceComparisons.inUnitOf(it, h.product) }, similar.orEmpty()) }
         return ScanResult(
+            searched = prices.map { (id, bp) -> SearchedBranch(id, bp.products.size) },
             verdict = verdict,
             code = code,
             branchId = branchId,
@@ -153,6 +190,17 @@ object Scan {
             alreadyPreferred = identity != null && preferred[identity.id]?.let { Barcodes.same(it, code) } == true,
         )
     }
+}
+
+/** A code that is in no price file, completed by what an open product database says it is. */
+fun ScanResult.withExternal(product: ExternalProduct, prices: Map<String, BranchPrices>, limit: Int = 5): ScanResult {
+    val generic = Scan.genericIdentity(BranchProduct(code, product.name, product.brand, null, "", false, false, 0.0, null, "", 0.0, 0.0))
+    val at = (branchId?.let { prices[it] } ?: prices.values.firstOrNull())
+    val similar = at?.let { bp ->
+        ItemPrices.candidates(ProductIndex(bp.branchId, bp.updatedAtMillis, bp.products), generic.name, generic.variant)
+            .sortedBy { it.price }.take(limit)
+    }.orEmpty()
+    return copy(external = product, identity = identity ?: generic, similar = similar)
 }
 
 object BranchLocator {

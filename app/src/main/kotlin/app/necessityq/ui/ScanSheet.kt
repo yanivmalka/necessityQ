@@ -149,7 +149,30 @@ private fun ScanContent(vm: AppViewModel, r: ScanResult) {
     }
 
     val p = r.product
-    if (p == null) {
+    if (p == null && r.external != null) {
+        // in no price file, but the open product database knows it: its name, and the same kind of product here
+        val ext = r.external!!
+        Text(ext.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        listOf(ext.brand, ext.quantity).filter { it.isNotBlank() }.takeIf { it.isNotEmpty() }?.let {
+            Text(it.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
+        }
+        Text(
+            "המוצר עצמו לא מופיע בקבצי המחירים של ${searchedText(r, ::title)}. השם לפי מאגר המוצרים הפתוח Open Food Facts.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (r.similar.isNotEmpty()) {
+            HorizontalDivider()
+            Text("מוצרים דומים ב${title(r.branchId ?: r.searched.firstOrNull()?.branchId)}", style = MaterialTheme.typography.titleSmall)
+            r.similar.forEach { s ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(s.name + (s.brand.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                    Text(shownProductPrice(s, s.price, unit), fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+        TypedBarcode(initial = r.code, onSearch = vm::onScanned)
+    } else if (p == null) {
         Text("המוצר לא נמצא", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         // the camera often reads before it has focused, and a misread code finds nothing: ask for a steady, clear aim
         val misread = !app.necessityq.domain.Barcodes.hasValidCheckDigit(r.code)
@@ -160,8 +183,11 @@ private fun ScanContent(vm: AppViewModel, r: ScanResult) {
             color = if (misread) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Text(
-            if (selected.isEmpty()) "עוד לא נבחרו סופרים בלשונית \"מחירים\", ולכן אין מחירים לחפש בהם."
-            else "הברקוד לא מופיע בקבצי המחירים של הסופרים שאתם עוקבים אחריהם.",
+            when {
+                r.searched.isEmpty() && selected.isEmpty() -> "עוד לא נבחרו סופרים בלשונית \"מחירים\", ולכן אין מחירים לחפש בהם."
+                r.searched.isEmpty() -> "המחירים של הסופרים שלכם עוד לא נטענו (אין חיבור, או שהם עדיין יורדים). נסו שוב בעוד רגע."
+                else -> "הברקוד לא מופיע בקבצי המחירים של ${searchedText(r, ::title)}, וגם לא במאגר המוצרים הפתוח."
+            },
             style = MaterialTheme.typography.bodyMedium,
         )
         // the scan never ends empty-handed: the code can always be typed (or corrected) by hand
@@ -354,5 +380,15 @@ private fun TypedBarcode(initial: String, onSearch: (String) -> Unit) {
             modifier = Modifier.weight(1f),
         )
         Button(onClick = { onSearch(text) }, enabled = valid) { Text("חיפוש") }
+    }
+}
+
+/** "אושר עד גבעת שאול (12,345 מוצרים) ושופרסל דיל (9,876 מוצרים)": the price files a scan searched. */
+private fun searchedText(r: ScanResult, title: (String?) -> String): String {
+    val parts = r.searched.map { "${title(it.branchId)} (${"%,d".format(it.products)} מוצרים)" }
+    return when (parts.size) {
+        0 -> "הסופרים שלכם"
+        1 -> parts[0]
+        else -> parts.dropLast(1).joinToString(", ") + " ו" + parts.last()
     }
 }
