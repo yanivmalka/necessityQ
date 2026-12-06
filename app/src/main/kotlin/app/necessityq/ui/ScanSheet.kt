@@ -53,26 +53,37 @@ import app.necessityq.platform.BarcodeScanner
 import kotlinx.coroutines.launch
 
 /**
- * Opens the camera barcode scanner and hands the code to [onCode] (not called when the user backs
- * out). Errors — no Play services, scanner module still downloading — become a message.
+ * Opens the app's own scanner ([ScanActivity]: a code is returned only after it was read the same way several times)
+ * and hands the code to [onCode] (not called when the user backs out). Without the camera permission Google's
+ * scanner opens instead; its errors — no Play services, scanner module still downloading — become a message.
  */
 @Composable
 fun rememberBarcodeScan(vm: AppViewModel, onCode: (String) -> Unit): () -> Unit {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val latest by rememberUpdatedState(onCode)
-    return remember(context) {
+    val systemScan: () -> Unit = {
+        scope.launch {
+            runCatching { BarcodeScanner.scan(context) }
+                .onSuccess { code -> code?.let { latest(it) } }
+                .onFailure {
+                    vm.showMessage(
+                        "הסורק לא זמין כרגע" + (it.message?.let { m -> ": $m" } ?: "") +
+                            ". בהפעלה הראשונה רכיב הסריקה של Google עשוי לרדת ברקע — נסו שוב בעוד דקה.",
+                    )
+                }
+        }
+    }
+    val launcher = androidx.activity.compose.rememberLauncherForActivityResult(ScanActivity.Contract()) { outcome ->
+        when (outcome) {
+            is ScanActivity.Outcome.Code -> latest(outcome.value)
+            ScanActivity.Outcome.Fallback -> systemScan()
+            null -> Unit
+        }
+    }
+    return remember(launcher) {
         {
-            scope.launch {
-                runCatching { BarcodeScanner.scan(context) }
-                    .onSuccess { code -> code?.let { latest(it) } }
-                    .onFailure {
-                        vm.showMessage(
-                            "הסורק לא זמין כרגע" + (it.message?.let { m -> ": $m" } ?: "") +
-                                ". בהפעלה הראשונה רכיב הסריקה של Google עשוי לרדת ברקע — נסו שוב בעוד דקה.",
-                        )
-                    }
-            }
+            runCatching { launcher.launch(Unit) }.onFailure { systemScan() }
             Unit
         }
     }
@@ -130,7 +141,7 @@ private fun ScanContent(vm: AppViewModel, r: ScanResult) {
         if (nb.branch.id !in selected) {
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("הסופר הזה עוד לא במעקב, ולכן אין לו מחירים. במעקב המחירים שלו נטענים תוך כמה דקות ומתעדכנים כל יום.", style = MaterialTheme.typography.bodySmall)
+                    Text("הסופר הזה לא ברשימת הסופרים שלכם: המחירים שלו נטענו לביקור הזה. במעקב הם נטענים תמיד ומתעדכנים כל יום.", style = MaterialTheme.typography.bodySmall)
                     Button(onClick = vm::followHereBranch) { Text("מעקב אחרי הסופר") }
                 }
             }

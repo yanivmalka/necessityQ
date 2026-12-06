@@ -125,6 +125,11 @@ dependencies {
     implementation(libs.googleid)
     implementation(libs.reorderable)
     implementation(libs.play.services.code.scanner)
+    // the app's own scanner (ScanActivity): CameraX frames read by ML Kit's on-device barcode model
+    implementation(libs.androidx.camera.camera2)
+    implementation(libs.androidx.camera.lifecycle)
+    implementation(libs.androidx.camera.view)
+    implementation(libs.mlkit.barcode.scanning)
     implementation(libs.play.services.ads)
 
     implementation(libs.kotlinx.coroutines.android)
