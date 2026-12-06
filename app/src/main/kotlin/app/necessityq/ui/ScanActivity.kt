@@ -118,6 +118,9 @@ class ScanActivity : ComponentActivity() {
 
         /** After this long without a confirmed code, the screen offers to type the code. */
         const val HELP_AFTER_MILLIS = 8_000L
+
+        /** After this long without a confirmed code, the window for typing it opens by itself. */
+        const val TYPE_AFTER_MILLIS = 20_000L
     }
 }
 
@@ -149,6 +152,9 @@ private fun ScanScreen(onCode: (String) -> Unit, onFallback: () -> Unit, onClose
     LaunchedEffect(Unit) {
         delay(ScanActivity.HELP_AFTER_MILLIS)
         help = true
+        // still nothing confirmed: the code is typed by hand, so the scan always ends with an answer
+        delay(ScanActivity.TYPE_AFTER_MILLIS - ScanActivity.HELP_AFTER_MILLIS)
+        if (!done) typing = true
     }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {

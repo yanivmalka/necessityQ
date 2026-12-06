@@ -164,6 +164,8 @@ private fun ScanContent(vm: AppViewModel, r: ScanResult) {
             else "הברקוד לא מופיע בקבצי המחירים של הסופרים שאתם עוקבים אחריהם.",
             style = MaterialTheme.typography.bodyMedium,
         )
+        // the scan never ends empty-handed: the code can always be typed (or corrected) by hand
+        TypedBarcode(initial = r.code, onSearch = vm::onScanned)
     } else {
         Text(p.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         val details = listOfNotNull(
@@ -327,5 +329,30 @@ private fun VerdictCard(v: app.necessityq.domain.PriceVerdict) {
             }
         }
         v.reasons.forEach { Text("• $it", style = MaterialTheme.typography.bodySmall) }
+    }
+}
+
+/**
+ * "הקלדת הברקוד" when a scan found nothing: the number printed under the bars, typed or corrected by hand, searched
+ * again. A retail code must have a valid check digit (a typo is caught before the search).
+ */
+@Composable
+private fun TypedBarcode(initial: String, onSearch: (String) -> Unit) {
+    var text by remember(initial) { mutableStateOf(initial) }
+    val valid = app.necessityq.domain.Barcodes.normalize(text) != null && app.necessityq.domain.Barcodes.hasValidCheckDigit(text)
+    HorizontalDivider()
+    Text("הקלדת הברקוד", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+    Text("המספר שמודפס מתחת לפסים. אפשר לתקן את מה שנקרא.", style = MaterialTheme.typography.bodySmall)
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedTextField(
+            value = text,
+            onValueChange = { v -> text = v.filter { it.isDigit() }.take(14) },
+            singleLine = true,
+            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number),
+            isError = text.length >= 8 && !valid,
+            supportingText = { if (text.length >= 8 && !valid) Text("נראה שיש ספרה שגויה") },
+            modifier = Modifier.weight(1f),
+        )
+        Button(onClick = { onSearch(text) }, enabled = valid) { Text("חיפוש") }
     }
 }
