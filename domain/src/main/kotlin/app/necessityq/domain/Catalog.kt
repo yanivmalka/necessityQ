@@ -19,12 +19,22 @@ enum class Category(val label: String, val order: Int) {
     val isChilled: Boolean get() = this == DAIRY || this == MEAT_FISH || this == FROZEN
 }
 
-/** A brand-agnostic product the household names on its list: "קוטג'", "גבינה צהובה", "קורנפלקס". */
+/**
+ * A brand-agnostic product the household names on its list: "קוטג'", "גבינה צהובה", "קורנפלקס".
+ *
+ * [aliases] are other ways to say the same item (spelling, singular, a synonym): "קוטג" is written "קוטג'".
+ * [kinds] are more specific items of it ("ספגטי" of "פסטה"): they take its section and amounts, but keep the name
+ * the household said. A different product ("שעועית ירוקה" is not "ירקות קפואים") is never either: it is its own item.
+ */
 data class GenericItemDef(
     val name: String,
     val category: Category,
     val aliases: List<String> = emptyList(),
-)
+    val kinds: List<String> = emptyList(),
+) {
+    /** Every name the item is known by: its own, its aliases and its kinds. */
+    val allNames: List<String> get() = listOf(name) + aliases + kinds
+}
 
 /**
  * Seed catalogue of generic items with Hebrew aliases and the brand words to ignore.
@@ -34,7 +44,7 @@ data class GenericItemDef(
 object Catalog {
     val items: List<GenericItemDef> = listOf(
         // ירקות ופירות
-        GenericItemDef("עגבניות", Category.PRODUCE, listOf("עגבניה", "עגבנייה", "עגבניות שרי", "שרי")),
+        GenericItemDef("עגבניות", Category.PRODUCE, listOf("עגבניה", "עגבנייה"), kinds = listOf("עגבניות שרי", "שרי")),
         GenericItemDef("מלפפונים", Category.PRODUCE, listOf("מלפפון")),
         GenericItemDef("בצל", Category.PRODUCE, listOf("בצלים", "בצל יבש")),
         GenericItemDef("שום", Category.PRODUCE),
@@ -52,10 +62,10 @@ object Catalog {
         GenericItemDef("קישואים", Category.PRODUCE, listOf("קישוא")),
         GenericItemDef("בטטה", Category.PRODUCE, listOf("בטטות")),
         GenericItemDef("חצילים", Category.PRODUCE, listOf("חציל")),
-        GenericItemDef("כרוב", Category.PRODUCE, listOf("כרוב לבן", "כרוב סגול")),
+        GenericItemDef("כרוב", Category.PRODUCE, kinds = listOf("כרוב לבן", "כרוב סגול")),
         GenericItemDef("כרובית", Category.PRODUCE),
         GenericItemDef("ברוקולי", Category.PRODUCE),
-        GenericItemDef("פטריות", Category.PRODUCE, listOf("פטריה", "פטרייה", "שמפיניון")),
+        GenericItemDef("פטריות", Category.PRODUCE, listOf("פטריה", "פטרייה"), kinds = listOf("שמפיניון")),
         GenericItemDef("בצל ירוק", Category.PRODUCE),
         GenericItemDef("שמיר", Category.PRODUCE),
         GenericItemDef("נענע", Category.PRODUCE, listOf("מנטה")),
@@ -70,11 +80,13 @@ object Catalog {
         GenericItemDef("שזיפים", Category.PRODUCE, listOf("שזיף")),
         GenericItemDef("קיווי", Category.PRODUCE),
         GenericItemDef("מנגו", Category.PRODUCE),
+        GenericItemDef("שעועית ירוקה", Category.PRODUCE, listOf("שעועית ירוקה טרייה")),
         // מוצרי חלב וביצים
         GenericItemDef("חלב", Category.DAIRY),
         GenericItemDef("קוטג'", Category.DAIRY, listOf("קוטג", "גבינת קוטג")),
-        GenericItemDef("גבינה צהובה", Category.DAIRY, listOf("צהובה", "גבינה צהובה פרוסה")),
-        GenericItemDef("גבינה לבנה", Category.DAIRY, listOf("לבנה")),
+        GenericItemDef("גבינה צהובה", Category.DAIRY, listOf("צהובה"), kinds = listOf("גבינה צהובה פרוסה")),
+        GenericItemDef("גבינה לבנה", Category.DAIRY),
+        GenericItemDef("לבנה", Category.DAIRY),
         GenericItemDef("גבינת שמנת", Category.DAIRY),
         GenericItemDef("גבינה בולגרית", Category.DAIRY, listOf("בולגרית")),
         GenericItemDef("מוצרלה", Category.DAIRY),
@@ -84,7 +96,7 @@ object Catalog {
         GenericItemDef("שמנת חמוצה", Category.DAIRY),
         GenericItemDef("חמאה", Category.DAIRY),
         GenericItemDef("ביצים", Category.DAIRY, listOf("ביצה", "תבנית ביצים")),
-        GenericItemDef("מעדנים", Category.DAIRY, listOf("מעדן", "פודינג")),
+        GenericItemDef("מעדנים", Category.DAIRY, listOf("מעדן"), kinds = listOf("פודינג")),
         GenericItemDef("שוקו", Category.DAIRY, listOf("חלב שוקו")),
         GenericItemDef("מרגרינה", Category.DAIRY),
         // לחם ומאפים
@@ -107,7 +119,7 @@ object Catalog {
         GenericItemDef("כבד עוף", Category.MEAT_FISH, listOf("כבדים")),
         GenericItemDef("המבורגר", Category.MEAT_FISH, listOf("המבורגרים")),
         GenericItemDef("קבב", Category.MEAT_FISH),
-        GenericItemDef("פילה דג", Category.MEAT_FISH, listOf("דג", "דגים", "פילה")),
+        GenericItemDef("פילה דג", Category.MEAT_FISH, listOf("פילה"), kinds = listOf("דג", "דגים")),
         GenericItemDef("בשר טחון", Category.MEAT_FISH, listOf("טחון")),
         GenericItemDef("נקניקיות", Category.MEAT_FISH, listOf("נקניקייה", "נקניקיה")),
         GenericItemDef("פסטרמה", Category.MEAT_FISH),
@@ -115,11 +127,11 @@ object Catalog {
         GenericItemDef("טונה", Category.MEAT_FISH, listOf("טונה בשימורים")),
         // מזווה ובישול
         GenericItemDef("אורז", Category.PANTRY),
-        GenericItemDef("פסטה", Category.PANTRY, listOf("ספגטי", "פתיתים")),
+        GenericItemDef("פסטה", Category.PANTRY, kinds = listOf("ספגטי", "פתיתים")),
         GenericItemDef("קמח", Category.PANTRY),
         GenericItemDef("סוכר", Category.PANTRY),
         GenericItemDef("מלח", Category.PANTRY),
-        GenericItemDef("שמן", Category.PANTRY, listOf("שמן קנולה", "שמן חמניות")),
+        GenericItemDef("שמן", Category.PANTRY, kinds = listOf("שמן קנולה", "שמן חמניות")),
         GenericItemDef("שמן זית", Category.PANTRY),
         GenericItemDef("רסק עגבניות", Category.PANTRY, listOf("רסק")),
         GenericItemDef("טחינה", Category.PANTRY),
@@ -127,10 +139,10 @@ object Catalog {
         GenericItemDef("קטשופ", Category.PANTRY),
         GenericItemDef("מיונז", Category.PANTRY),
         GenericItemDef("תבלינים", Category.PANTRY),
-        GenericItemDef("קפה", Category.PANTRY, listOf("קפה נמס", "קפה שחור")),
+        GenericItemDef("קפה", Category.PANTRY, kinds = listOf("קפה נמס", "קפה שחור")),
         GenericItemDef("תה", Category.PANTRY),
         GenericItemDef("דבש", Category.PANTRY),
-        GenericItemDef("ממרח שוקולד", Category.PANTRY, listOf("ממרח")),
+        GenericItemDef("ממרח שוקולד", Category.PANTRY, kinds = listOf("ממרח")),
         GenericItemDef("עדשים", Category.PANTRY),
         GenericItemDef("קוסקוס", Category.PANTRY),
         GenericItemDef("פלפל שחור", Category.PANTRY),
@@ -140,17 +152,17 @@ object Catalog {
         GenericItemDef("חרדל", Category.PANTRY),
         GenericItemDef("ריבה", Category.PANTRY),
         GenericItemDef("זיתים", Category.PANTRY, listOf("זית")),
-        GenericItemDef("מלפפונים חמוצים", Category.PANTRY, listOf("חמוצים", "מלפפון חמוץ")),
+        GenericItemDef("מלפפונים חמוצים", Category.PANTRY, listOf("מלפפון חמוץ"), kinds = listOf("חמוצים")),
         GenericItemDef("תירס", Category.PANTRY, listOf("תירס בשימורים")),
         GenericItemDef("פירורי לחם", Category.PANTRY),
         GenericItemDef("שמרים", Category.PANTRY),
         GenericItemDef("אבקת אפיה", Category.PANTRY, listOf("אבקת אפייה")),
         GenericItemDef("קקאו", Category.PANTRY),
-        GenericItemDef("אבקת מרק", Category.PANTRY, listOf("מרק")),
+        GenericItemDef("אבקת מרק", Category.PANTRY, kinds = listOf("מרק")),
         GenericItemDef("בורגול", Category.PANTRY),
         GenericItemDef("קינואה", Category.PANTRY),
         // דגני בוקר וחטיפים
-        GenericItemDef("קורנפלקס", Category.BREAKFAST_SNACKS, listOf("קורן פלקס", "קורנפלקס דבש")),
+        GenericItemDef("קורנפלקס", Category.BREAKFAST_SNACKS, listOf("קורן פלקס"), kinds = listOf("קורנפלקס דבש")),
         GenericItemDef("דגני בוקר", Category.BREAKFAST_SNACKS, listOf("דגנים")),
         GenericItemDef("גרנולה", Category.BREAKFAST_SNACKS),
         GenericItemDef("שיבולת שועל", Category.BREAKFAST_SNACKS, listOf("קוואקר")),
@@ -163,18 +175,19 @@ object Catalog {
         GenericItemDef("בייגלה", Category.BREAKFAST_SNACKS),
         GenericItemDef("צ'יפס", Category.BREAKFAST_SNACKS, listOf("ציפס")),
         GenericItemDef("וופלים", Category.BREAKFAST_SNACKS, listOf("וופל", "ופלים")),
-        GenericItemDef("אגוזים", Category.BREAKFAST_SNACKS, listOf("אגוזי מלך")),
+        GenericItemDef("אגוזים", Category.BREAKFAST_SNACKS, kinds = listOf("אגוזי מלך")),
         GenericItemDef("שקדים", Category.BREAKFAST_SNACKS),
         GenericItemDef("שוקולד", Category.BREAKFAST_SNACKS),
         GenericItemDef("חטיפי דגנים", Category.BREAKFAST_SNACKS, listOf("חטיף דגנים")),
         // משקאות
         GenericItemDef("מים מינרליים", Category.DRINKS, listOf("מים", "בקבוקי מים")),
         GenericItemDef("סודה", Category.DRINKS),
-        GenericItemDef("מיץ", Category.DRINKS, listOf("מיץ תפוזים", "מיצים")),
-        GenericItemDef("משקה קל", Category.DRINKS, listOf("קולה", "שתייה קלה")),
-        GenericItemDef("מיץ ענבים", Category.DRINKS, listOf("יין", "תירוש")),
+        GenericItemDef("מיץ", Category.DRINKS, listOf("מיצים"), kinds = listOf("מיץ תפוזים")),
+        GenericItemDef("משקה קל", Category.DRINKS, listOf("שתייה קלה"), kinds = listOf("קולה")),
+        GenericItemDef("מיץ ענבים", Category.DRINKS, listOf("תירוש")),
+        GenericItemDef("יין", Category.DRINKS),
         // קפואים
-        GenericItemDef("ירקות קפואים", Category.FROZEN, listOf("אפונה", "שעועית ירוקה")),
+        GenericItemDef("ירקות קפואים", Category.FROZEN, kinds = listOf("אפונה", "שעועית ירוקה קפואה", "אפונה קפואה")),
         GenericItemDef("גלידה", Category.FROZEN),
         GenericItemDef("בורקס", Category.FROZEN),
         GenericItemDef("בצק עלים", Category.FROZEN),
@@ -183,16 +196,16 @@ object Catalog {
         GenericItemDef("נייר טואלט", Category.CLEANING, listOf("טואלט")),
         GenericItemDef("מגבות נייר", Category.CLEANING, listOf("נייר מגבת")),
         GenericItemDef("סבון כלים", Category.CLEANING, listOf("נוזל כלים")),
-        GenericItemDef("אבקת כביסה", Category.CLEANING, listOf("ג'ל כביסה", "נוזל כביסה")),
+        GenericItemDef("אבקת כביסה", Category.CLEANING, kinds = listOf("ג'ל כביסה", "נוזל כביסה")),
         GenericItemDef("מרכך כביסה", Category.CLEANING),
         GenericItemDef("שקיות אשפה", Category.CLEANING, listOf("שקיות זבל")),
         GenericItemDef("נייר כסף", Category.CLEANING, listOf("נייר אלומיניום")),
-        GenericItemDef("חומר ניקוי", Category.CLEANING, listOf("אקונומיקה")),
+        GenericItemDef("חומר ניקוי", Category.CLEANING, kinds = listOf("אקונומיקה")),
         GenericItemDef("ספוגים", Category.CLEANING, listOf("ספוג")),
         GenericItemDef("מטליות", Category.CLEANING, listOf("מטלית")),
         GenericItemDef("ניילון נצמד", Category.CLEANING),
         GenericItemDef("נייר אפייה", Category.CLEANING, listOf("נייר אפיה")),
-        GenericItemDef("כלים חד פעמיים", Category.CLEANING, listOf("חד פעמי", "צלחות חד פעמיות", "כוסות חד פעמיות")),
+        GenericItemDef("כלים חד פעמיים", Category.CLEANING, listOf("חד פעמי"), kinds = listOf("צלחות חד פעמיות", "כוסות חד פעמיות")),
         GenericItemDef("מפיות", Category.CLEANING, listOf("מפית")),
         // טואלטיקה
         GenericItemDef("סבון ידיים", Category.TOILETRIES, listOf("סבון")),
@@ -220,16 +233,27 @@ object Catalog {
     /** Brand words that are also part of real generic names; kept when they form the whole name. */
     private val protectedNames: Set<String> = items.map { HebrewText.matchKey(it.name) }.toSet()
 
+    /** Names and aliases: the same item, said another way. */
+    private val sameKey: Map<String, GenericItemDef> = buildMap {
+        for (item in items) put(HebrewText.matchKey(item.name), item)
+        for (item in items) for (alias in item.aliases) putIfAbsent(HebrewText.matchKey(alias), item)
+    }
+
     private val byKey: Map<String, GenericItemDef> = buildMap {
-        for (item in items) {
-            put(HebrewText.matchKey(item.name), item)
-            for (alias in item.aliases) putIfAbsent(HebrewText.matchKey(alias), item)
-        }
+        putAll(sameKey)
+        for (item in items) for (kind in item.kinds) putIfAbsent(HebrewText.matchKey(kind), item)
     }
 
     private val brandKeys: Set<String> = brandWords.map { HebrewText.matchKey(it) }.toSet()
 
+    /** The catalogue item [name] is, or is a kind of: for its section and amounts. */
     fun lookup(name: String): GenericItemDef? = byKey[HebrewText.matchKey(name)]
+
+    /**
+     * The catalogue's spelling of [name] when it is the item's own name or an alias ("קוטג" → "קוטג'"); null for a
+     * kind ("ספגטי") or an unknown name, which keep the household's wording.
+     */
+    fun canonicalName(name: String): String? = sameKey[HebrewText.matchKey(name)]?.name
 
     /**
      * Removes brand words, unless removing them would destroy a known generic name

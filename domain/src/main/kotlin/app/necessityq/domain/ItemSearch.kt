@@ -56,7 +56,7 @@ object ItemSearch {
 
     /** The vocabulary of the catalogue (names and aliases) and [names]. */
     fun vocabulary(names: Iterable<String>): Vocabulary =
-        Vocabulary(Catalog.items.flatMap { listOf(it.name) + it.aliases } + names)
+        Vocabulary(Catalog.items.flatMap { it.allNames } + names)
 
     private enum class Fit(val points: Int) { EXACT(3), FORM(2), PREFIX(1) }
 
@@ -226,7 +226,11 @@ object QuickAddCompletions {
 
         class Found(val completion: Completion, val match: ItemSearch.Match)
         val local = mine.map { Completion(it, Completion.Source.MINE) to listOf(it.name) } +
-            Catalog.items.map { Completion(ItemIdentity(it.name, q.variant, it.category), Completion.Source.CATALOG) to listOf(it.name) + it.aliases }
+            Catalog.items.flatMap { def ->
+                // a kind is offered under its own name: "ספגטי", not "פסטה"
+                listOf(Completion(ItemIdentity(def.name, q.variant, def.category), Completion.Source.CATALOG) to listOf(def.name) + def.aliases) +
+                    def.kinds.map { Completion(ItemIdentity(it, q.variant, def.category), Completion.Source.CATALOG) to listOf(it) }
+            }
         val found = ItemSearch.rank(q, local, vocabulary) { it.second }.map { Found(it.value.first, it.match) }.toMutableList()
         if (products != null && q.words.joinToString(" ").length >= 2) {
             // generic names of the best products only: reading every name is the slow part

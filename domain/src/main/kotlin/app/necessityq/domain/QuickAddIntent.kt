@@ -37,7 +37,7 @@ object QuickAddIntent {
         val q = ItemSearch.query(parsed.nameText) ?: return false
         // a number or a code alone is not something to read
         if (q.words.all { w -> w.any { it.isDigit() } }) return false
-        val names = history.map { it.name } + Catalog.items.flatMap { listOf(it.name) + it.aliases }
+        val names = history.map { it.name } + Catalog.items.flatMap { it.allNames }
         return !ItemSearch.fitsFully(q, names)
     }
 
