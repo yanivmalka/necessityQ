@@ -33,8 +33,17 @@ class FirebaseVoiceBrain(private val functions: FirebaseFunctions) : VoiceBrain 
                     l.amount?.let { put("amount", it) }
                     put("bought", l.bought)
                     put("missing", l.missing)
+                    put("category", l.category)
                 }
             })
+            fun products(list: List<app.necessityq.domain.VoiceProduct>) = list.map { p ->
+                buildMap<String, Any> {
+                    put("name", p.name)
+                    p.amount?.let { put("amount", it) }
+                }
+            }
+            put("usual", products(state.usual))
+            put("due", products(state.due))
             put("history", history.map { mapOf("said" to it.said, "answer" to it.answer) })
             if (people > 0) put("people", people)
         }

@@ -2,6 +2,7 @@ package app.necessityq.domain
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class VoiceCommandTest {
@@ -128,5 +129,31 @@ class VoiceCommandTest {
             "אממ תוסיף חלב", "תוסיף חלב, לא רגע, בעצם לחם", "קניתי הכול חוץ מהביצים", "תוסיף פסטה כי באים אורחים מחר",
             "קניתי חלב ותוסיף לחם", "תוסיף חלב לא לחם", "אתמול קנינו חלב והוא היה חמוץ אז אולי ניקח אחר",
         )) assertEquals(s, true, VoiceCommands.isTalk(s))
+    }
+
+    @Test
+    fun `a question about one section of the supermarket`() {
+        assertEquals(VoiceCommand.ReadSection(Category.PRODUCE), VoiceCommands.parse("מה נשאר בירקות?"))
+        assertEquals(VoiceCommand.ReadSection(Category.DAIRY), VoiceCommands.parse("מה צריך מהמקרר"))
+        assertEquals(VoiceCommand.ReadSection(Category.PRODUCE), VoiceCommands.parse("מה נשאר במחלקת הירקות"))
+        assertEquals(VoiceCommand.ReadSection(Category.DAIRY), VoiceCommands.parse("מה יש במוצרי חלב"))
+        assertEquals(VoiceCommand.ReadSection(Category.FROZEN), VoiceCommands.parse("מה צריך בקפואים?"))
+        // not a section: a dish, the house
+        assertTrue(VoiceCommands.parse("מה צריך לשקשוקה?") !is VoiceCommand.ReadSection)
+        assertTrue(VoiceCommands.parse("מה יש בבית") !is VoiceCommand.ReadSection)
+        assertEquals(VoiceCommand.ReadList, VoiceCommands.parse("מה צריך לקנות"))
+    }
+
+    @Test
+    fun `as usual, and the regulars`() {
+        assertEquals("חלב", VoiceCommands.usualOf("חלב כרגיל"))
+        assertEquals("קוטג", VoiceCommands.usualOf("את הרגיל של הקוטג'")?.removePrefix("ה"))
+        assertEquals("ביצים", VoiceCommands.usualOf("ביצים כמו תמיד"))
+        assertNull(VoiceCommands.usualOf("חלב 3%"))
+        assertEquals(false, VoiceCommands.isTalk("תוסיף חלב כרגיל"))
+        assertEquals(false, VoiceCommands.isTalk("תוסיף ביצים כמו תמיד"))
+        assertEquals(VoiceCommand.WeekList, VoiceCommands.parse("תוסיף את הקבועים"))
+        assertEquals(VoiceCommand.WeekList, VoiceCommands.parse("מה שאנחנו קונים כל שבוע"))
+        assertEquals(false, VoiceCommands.isTalk("תוסיף את מה שאנחנו קונים כל שבוע"))
     }
 }

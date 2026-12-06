@@ -29,6 +29,8 @@ sealed interface VoiceCommand {
     data class Missing(val names: List<String>) : VoiceCommand
     /** "מה ברשימה?", "מה צריך לקנות?". */
     data object ReadList : VoiceCommand
+    /** "מה נשאר בירקות?", "מה צריך מהמקרר?": the open lines of one section of the supermarket. */
+    data class ReadSection(val category: Category) : VoiceCommand
     /** "יש חלב ברשימה?": are these on the list. */
     data class Has(val names: List<String>) : VoiceCommand
     data object Undo : VoiceCommand
@@ -121,6 +123,10 @@ object VoiceCommands {
             "תבנה רשימה לשבוע", "תבני רשימה לשבוע", "רשימה לשבוע", "תכין רשימה לשבוע", "תכיני רשימה לשבוע", "תכין לי רשימה",
             "תכיני לי רשימה", "תבנה לי רשימה", "תבני לי רשימה", "מה עומד להיגמר", "מה עומד להיגמר לנו", "מה ייגמר בקרוב",
             "בניית רשימה לשבוע", "תציע לי רשימה", "תציעי לי רשימה",
+            "הקבועים", "תוסיף את הקבועים", "תוסיפי את הקבועים", "את הקבועים", "תוסיף את הדברים הקבועים", "תוסיפי את הדברים הקבועים",
+            "מה שאנחנו קונים כל שבוע", "תוסיף את מה שאנחנו קונים כל שבוע", "תוסיפי את מה שאנחנו קונים כל שבוע",
+            "תוסיף את מה שקונים כל שבוע", "תוסיפי את מה שקונים כל שבוע", "מה שקונים כל שבוע", "הקניות הקבועות",
+            "תוסיף את הקניות הקבועות", "תוסיפי את הקניות הקבועות", "מה צריך להשלים", "מה עומד להיגמר בבית",
         )) put(HebrewText.matchKey(w), VoiceCommand.WeekList)
     }
 
@@ -240,6 +246,8 @@ object VoiceCommands {
             val names = split(rest.filterNot { HebrewText.matchKey(it) in fillers })
             if (names.isNotEmpty()) return VoiceCommand.Has(resolvePronouns(names, previous))
         }
+        // "מה נשאר בירקות?", "מה צריך מהמקרר?"
+        if (first in setOf("מה", "תקריא", "תקריאי", "תגיד", "תגידי").map(HebrewText::matchKey)) sectionIn(tokens.drop(1))?.let { return VoiceCommand.ReadSection(it) }
         // a question the list can't answer ("מה להכין לארבעה?", "כמה עולה חלב?") is not a list of items
         if (first in questionWords && verbs.keys.none { k -> tokens.take(3).any { HebrewText.matchKey(it) == k } }) return null
         if (asked && first !in askHas && tokens.size > 4) return null
@@ -334,12 +342,67 @@ object VoiceCommands {
         val keys = tokens.map(HebrewText::matchKey)
         if (whole.containsKey(keys.joinToString(" "))) return false
         if (keys.size > SHORT_COMMAND) return true
-        if (keys.any { it in hesitations || it in talkWords }) return true
+        val plain = usualWords.fold(" " + keys.joinToString(" ") + " ") { t, w -> t.replace(" $w ", " ") }.split(' ').filter { it.isNotBlank() }
+        if (plain.any { it in hesitations || it in talkWords }) return true
         if (corrections.any { c -> keys.windowed(c.size).any { it == c } }) return true
         // "לא" after the start: "תוסיף חלב לא לחם", "קניתי הכול חוץ... לא את הביצים"
         if (keys.drop(1).any { it == "לא" || it == "ולא" }) return true
         val kinds = keys.mapNotNull { k -> verbs[k] ?: verbs[k.removePrefix("ו")] }.toSet()
         return kinds.size > 1
+    }
+
+    /** Words that name a section of the supermarket, without ב / מ / ה / ל before them. */
+    private val sectionWords: Map<String, Category> = buildMap {
+        for (w in listOf("ירקות", "פירות", "ירקות ופירות", "פירות וירקות", "ירק")) put(w, Category.PRODUCE)
+        for (w in listOf("מוצרי חלב", "חלבי", "חלביים", "מקרר", "המקרר", "מוצרי חלב וביצים")) put(w, Category.DAIRY)
+        for (w in listOf("מאפים", "מאפייה", "לחמים")) put(w, Category.BAKERY)
+        for (w in listOf("בשר", "עוף", "דגים", "בשרים", "קצביה", "בשר עוף ודגים")) put(w, Category.MEAT_FISH)
+        for (w in listOf("מזווה", "יבשים", "מוצרים יבשים", "בישול")) put(w, Category.PANTRY)
+        for (w in listOf("חטיפים", "דגני בוקר", "ממתקים")) put(w, Category.BREAKFAST_SNACKS)
+        for (w in listOf("משקאות", "שתייה", "שתיה")) put(w, Category.DRINKS)
+        for (w in listOf("קפואים", "מקפיא", "קפוא")) put(w, Category.FROZEN)
+        for (w in listOf("ניקיון", "נקיון", "חומרי ניקוי", "חומרי ניקיון")) put(w, Category.CLEANING)
+        for (w in listOf("טואלטיקה", "פארם", "היגיינה")) put(w, Category.TOILETRIES)
+        for (w in listOf("תינוקות", "תינוק")) put(w, Category.BABY)
+    }.mapKeys { HebrewText.matchKey(it.key) }
+
+    /** Words around a section's name in a question about it ("מה נשאר במחלקת הירקות"). */
+    private val sectionFillers: Set<String> = listOf(
+        "נשאר", "נשארו", "צריך", "יש", "עוד", "לנו", "לי", "לקנות", "ברשימה", "מהרשימה", "את", "של", "רשום", "רשומים",
+        "במחלקת", "מחלקת", "במחלקה", "המחלקה", "מחלקה", "באזור", "אזור", "בקטע", "של", "חסר", "חסרים",
+    ).map(HebrewText::matchKey).toSet()
+
+    /** The section [words] ask about ("בירקות", "מהמקרר", "במחלקת החלב"), or null when they name products. */
+    private fun sectionIn(words: List<String>): Category? {
+        val keys = words.map { HebrewText.matchKey(it) }.filterNot { it in sectionFillers }
+        if (keys.isEmpty() || keys.size > 3) return null
+        fun bare(k: String): List<String> {
+            val out = mutableListOf(k)
+            var w = k
+            repeat(2) { if (w.length > 3 && w.first() in "במהל") { w = w.drop(1); out += w } }
+            return out
+        }
+        val text = keys.joinToString(" ")
+        sectionWords[text]?.let { return it }
+        // with its prefixes: "בירקות", "מהמקרר", "במוצרי חלב"
+        return bare(keys.first()).firstNotNullOfOrNull { h -> sectionWords[(listOf(h) + keys.drop(1)).joinToString(" ")] }
+    }
+
+    /** Words that ask for the usual amount and kind ("תוסיף חלב כרגיל", "את הרגיל של הקוטג'"). */
+    private val usualWords: Set<String> = listOf("כרגיל", "הרגיל", "הרגילה", "הרגילים", "כמו תמיד", "כמו בדרך כלל", "כמו שאנחנו קונים").map(HebrewText::matchKey).toSet()
+
+    /**
+     * [entry] without the words that ask for the usual ("חלב כרגיל" → "חלב"), or null when it does not ask for it.
+     */
+    fun usualOf(entry: String): String? {
+        var text = " " + HebrewText.matchKey(entry) + " "
+        var found = false
+        for (w in usualWords.sortedByDescending { it.length }) {
+            if (text.contains(" $w ")) { text = text.replace(" $w ", " "); found = true }
+        }
+        if (!found) return null
+        val rest = text.split(' ').filter { it.isNotBlank() && it != "של" && it != "את" }
+        return rest.joinToString(" ").ifBlank { null }
     }
 
     /** A sentence that starts with one of these is a question, not items to add. */

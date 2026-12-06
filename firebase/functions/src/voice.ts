@@ -28,9 +28,13 @@ export const ACTION_KINDS = [...ITEM_KINDS, ...APP_KINDS] as const;
 /** Screens the app can open (VoiceScreen in the domain module). */
 export const SCREENS = ["LIST", "MENU", "PRICES", "HOME", "HISTORY", "SETTINGS", "MESSAGES", "HELP", "HOUSEHOLD"] as const;
 export const MAX_RECIPES = 40;
+export const MAX_PRODUCTS = 60;
 export type ActionKind = (typeof ACTION_KINDS)[number];
 
-export interface VoiceListLine { name: string; amount: string | null; bought: boolean; missing: boolean }
+/** category: the supermarket section (Category in the domain module), for "מה נשאר בירקות" and reading by aisle. */
+export interface VoiceListLine { name: string; amount: string | null; bought: boolean; missing: boolean; category: string }
+/** A product the household buys, with the amount it buys of it. */
+export interface VoiceProduct { name: string; amount: string | null }
 export interface VoiceExchange { said: string; answer: string }
 
 export interface VoiceRequest {
@@ -41,6 +45,10 @@ export interface VoiceRequest {
   people: number | null;
   shopping: boolean;
   recipes: string[];
+  /** What the household buys regularly and how much ("כרגיל"). */
+  usual: VoiceProduct[];
+  /** What is about to run out by the household's rhythm ("הקבועים", "מה עומד להיגמר"). */
+  due: VoiceProduct[];
 }
 
 export interface VoiceAction { kind: ActionKind; item: InterpretedItem; text: string | null }
@@ -61,7 +69,13 @@ export function validateVoiceRequest(data: unknown): VoiceRequest | string {
     const r = raw as Record<string, unknown>;
     const name = str(r?.name, 60);
     if (!name) return [];
-    return [{ name, amount: str(r.amount, 30) || null, bought: r.bought === true, missing: r.missing === true }];
+    const category = typeof r.category === "string" && (CATEGORIES as readonly string[]).includes(r.category) ? r.category : "OTHER";
+    return [{ name, amount: str(r.amount, 30) || null, bought: r.bought === true, missing: r.missing === true, category }];
+  });
+  const products = (v: unknown): VoiceProduct[] => (Array.isArray(v) ? v : []).slice(0, MAX_PRODUCTS).flatMap((raw) => {
+    const r = raw as Record<string, unknown>;
+    const name = str(r?.name, 60);
+    return name ? [{ name, amount: str(r.amount, 30) || null }] : [];
   });
   const history = (Array.isArray(d.history) ? d.history : []).slice(-MAX_HISTORY).flatMap((raw) => {
     const r = raw as Record<string, unknown>;
@@ -71,7 +85,7 @@ export function validateVoiceRequest(data: unknown): VoiceRequest | string {
   });
   const people = typeof d.people === "number" && Number.isFinite(d.people) && d.people > 0 && d.people <= 30 ? d.people : null;
   const recipes = (Array.isArray(d.recipes) ? d.recipes : []).map((r) => str(r, 60)).filter(Boolean).slice(0, MAX_RECIPES);
-  return { householdId: d.householdId, sentence, list, history, people, shopping: d.shopping === true, recipes };
+  return { householdId: d.householdId, sentence, list, history, people, shopping: d.shopping === true, recipes, usual: products(d.usual), due: products(d.due) };
 }
 
 export const VOICE_JSON_SCHEMA = {
@@ -186,6 +200,9 @@ Understanding what they mean (this matters most: they talk to you as to a person
 - Take only what they ask for. Do not add products they only mentioned in passing ("אתמול קנינו חלב והוא היה חמוץ" is a story, not a request), and do not guess amounts or kinds they did not say.
 - Some of what the microphone hears is not said to you: talk with someone in the room ("ילדים, לבוא לאכול"), a phone call, the television. When the whole sentence is clearly not meant for you and asks nothing about the shopping, set ignored true, with no actions and an empty reply. When in doubt, it is meant for you.
 - When part is clear and part is not, do the clear part and ask one short question about the rest ("הוספתי לחם. איזו גבינה התכוונתם?"). When nothing is clear, ask one short question back, with no actions.
+- "כרגיל", "הרגיל", "כמו תמיד" ("תוסיף חלב כרגיל"): add it with the amount and kind from what the household usually buys. If it is not there, add it without an amount and say you don't know their usual yet.
+- "הקבועים", "מה שאנחנו קונים כל שבוע", "תשלים את מה שחסר": add what is about to run out (given below), leaving out what is already on the list. "מה עומד להיגמר?" is answered from that, without actions.
+- A question about one section ("מה נשאר בירקות", "מה צריך מהמקרר", "יש משהו בקפואים?") is answered from the open list lines of that section only. When asked to read the list, read it by section in the supermarket's order (PRODUCE, DAIRY, BAKERY, MEAT_FISH, PANTRY, BREAKFAST_SNACKS, DRINKS, FROZEN, CLEANING, TOILETRIES, BABY, OTHER; while shopping, the chilled ones DAIRY, MEAT_FISH, FROZEN last), naming each section in Hebrew.
 - A "yes" or "no" with more words answers your last question: "כן, אבל בלי הלחם" does what you offered, without the bread.
 
 How to answer:
@@ -202,13 +219,16 @@ export function voiceUserMessage(req: VoiceRequest): string {
   const people = req.people ? `The household is ${Math.round(req.people)} people.\n` : "";
   const list = req.list.length === 0
     ? "The list is empty."
-    : req.list.map((l) => `- ${l.name}${l.amount ? ` (${l.amount})` : ""}${l.bought ? " [bought]" : ""}${l.missing ? " [missing]" : ""}`).join("\n");
+    : req.list.map((l) => `- ${l.name}${l.amount ? ` (${l.amount})` : ""} {${l.category}}${l.bought ? " [bought]" : ""}${l.missing ? " [missing]" : ""}`).join("\n");
+  const product = (p: VoiceProduct) => `- ${p.name}${p.amount ? ` (${p.amount})` : ""}`;
+  const usual = req.usual.length === 0 ? "Not known yet." : req.usual.map(product).join("\n");
+  const due = req.due.length === 0 ? "Nothing is about to run out." : req.due.map(product).join("\n");
   const history = req.history.length === 0
     ? "(this is the first sentence)"
     : req.history.map((h) => `They said: ${h.said}\nYou answered: ${h.answer}`).join("\n");
   const mode = req.shopping ? "They are now shopping (in the supermarket).\n" : "They are now preparing the list (not shopping).\n";
   const recipes = req.recipes.length === 0 ? "No saved recipes." : `Saved recipes: ${req.recipes.join(", ")}.`;
-  return `${people}${mode}${recipes}\n\nThe shopping list now:\n<list>\n${list}\n</list>\n\nThe conversation so far:\n<conversation>\n${history}\n</conversation>\n\nWhat they said now:\n<said>${req.sentence}</said>`;
+  return `${people}${mode}${recipes}\n\nWhat the household usually buys (the usual amount):\n<usual>\n${usual}\n</usual>\n\nAbout to run out by their rhythm:\n<due>\n${due}\n</due>\n\nThe shopping list now (section in braces):\n<list>\n${list}\n</list>\n\nThe conversation so far:\n<conversation>\n${history}\n</conversation>\n\nWhat they said now:\n<said>${req.sentence}</said>`;
 }
 
 /** Asks Gemini. Throws on API errors; null when nothing usable came back. */
