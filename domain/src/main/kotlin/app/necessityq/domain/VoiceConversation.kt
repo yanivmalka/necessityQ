@@ -3,11 +3,27 @@ package app.necessityq.domain
 /** One exchange of a voice conversation: what was said, and what the assistant answered. */
 data class VoiceExchange(val said: String, val answer: String)
 
-/** A line of the list as the model is told about it (names and amounts only, nothing about who). */
-data class VoiceListLine(val name: String, val amount: String?, val bought: Boolean, val missing: Boolean)
+/**
+ * A line of the list as the model is told about it (names, amounts and the supermarket section, [Category] name;
+ * nothing about who).
+ */
+data class VoiceListLine(val name: String, val amount: String?, val bought: Boolean, val missing: Boolean, val category: String = Category.OTHER.name)
 
-/** What the model is told about the app now: the list, whether a trip is on, and the saved recipes' names. */
-data class VoiceState(val list: List<VoiceListLine>, val shopping: Boolean, val recipes: List<String>)
+/** A product with the amount the household buys of it ("חלב", "2 ליטר"), as the model is told. */
+data class VoiceProduct(val name: String, val amount: String?)
+
+/**
+ * What the model is told about the app now: the list, whether a trip is on, the saved recipes' names, what the
+ * household usually buys and how much ([usual], for "כרגיל"), and what is about to run out by its rhythm ([due],
+ * for "הקבועים", "מה עומד להיגמר").
+ */
+data class VoiceState(
+    val list: List<VoiceListLine>,
+    val shopping: Boolean,
+    val recipes: List<String>,
+    val usual: List<VoiceProduct> = emptyList(),
+    val due: List<VoiceProduct> = emptyList(),
+)
 
 /**
  * One thing the model asked to do (functions/src/voice.ts). For the list kinds, [item] names the product (for
@@ -21,8 +37,11 @@ data class VoiceAction(val kind: Kind, val item: InterpretedItem, val text: Stri
     }
 }
 
-/** The model's answer to one sentence: what to do, what to say back, and whether the conversation is over. */
-data class VoiceTurn(val actions: List<VoiceAction>, val reply: String, val end: Boolean)
+/**
+ * The model's answer to one sentence: what to do, what to say back, and whether the conversation is over. [ignored]:
+ * the sentence was not said to the assistant (talk with someone in the room, the television), so nothing is done or said.
+ */
+data class VoiceTurn(val actions: List<VoiceAction>, val reply: String, val end: Boolean, val ignored: Boolean = false)
 
 /**
  * Port: the assistant's understanding of what the phone's own reading can't follow ("מה צריך לשקשוקה?", "תוריד את
@@ -77,13 +96,22 @@ interface VoiceListOps {
     suspend fun removeRecipe(dish: Dish) {}
     /** What is about to run out by the household's own rhythm ("בניית רשימה לשבוע"). */
     fun dueItems(): List<ProposedItem> = emptyList()
+    /** What the household buys regularly, most often first, each with the amount it usually buys ("כרגיל"). */
+    fun usuals(): List<ProposedItem> = emptyList()
 }
 
 /**
  * What the assistant answers: [text] is shown and spoken; [end] closes the conversation after it is said, and
  * [open] is the screen to show then.
  */
-data class VoiceReply(val text: String, val end: Boolean = false, val canUndo: Boolean = false, val open: VoiceScreen? = null)
+data class VoiceReply(
+    val text: String,
+    val end: Boolean = false,
+    val canUndo: Boolean = false,
+    val open: VoiceScreen? = null,
+    /** Nothing to say: what was heard was not said to the assistant, so it keeps listening. */
+    val quiet: Boolean = false,
+)
 
 /**
  * A conversation with the voice assistant: it remembers what was said ("וגם לחם", "תמחק את זה"), asks before adding
@@ -129,7 +157,8 @@ class VoiceConversation(
     /** The answer to [sentence]; the app changes before it returns. */
     suspend fun respond(sentence: String): VoiceReply {
         val reply = answer(sentence.trim())
-        history.addLast(VoiceExchange(sentence.trim(), reply.text))
+        // what was not said to the assistant stays in the conversation too: it can be what the next sentence means
+        history.addLast(VoiceExchange(sentence.trim(), if (reply.quiet) VoiceReplies.NOT_FOR_ME else reply.text))
         while (history.size > HISTORY) history.removeFirst()
         return reply.copy(canUndo = canUndo)
     }
@@ -138,7 +167,17 @@ class VoiceConversation(
         if (sentence.isBlank()) return VoiceReply(VoiceReplies.NOT_UNDERSTOOD)
         val asked = pending
         pending = null
-        val command = VoiceCommands.parse(sentence, previous)
+        val model = brain
+        // free talk ("אממ תוסיף חלב, לא רגע, בעצם לחם כי באים אורחים") is the model's to understand: what is asked,
+        // what is only thought aloud or said to someone else, and what to leave
+        if (model != null && VoiceCommands.isTalk(sentence)) {
+            val turn = runCatching {
+                model.understand(householdId, sentence, stateForModel(), history.toList(), people())
+            }.getOrNull()
+            if (turn != null) return apply(turn)
+        }
+        // without the model, the last thing said after a correction counts
+        val command = VoiceCommands.parse(VoiceCommands.lastSaid(sentence), previous)
             ?: if (asked != null && HebrewText.matchKey(sentence) in bareYes) VoiceCommand.Yes else null
 
         when (command) {
@@ -152,7 +191,9 @@ class VoiceConversation(
             VoiceCommand.End -> return VoiceReply(VoiceReplies.BYE, end = true)
             VoiceCommand.Help -> return VoiceReply(VoiceReplies.HELP)
             VoiceCommand.Undo -> return undo()
-            VoiceCommand.ReadList -> return VoiceReply(VoiceReplies.list(ops.lines()))
+            VoiceCommand.ReadList -> return VoiceReply(VoiceReplies.list(ops.lines(), ops.shopping()))
+            is VoiceCommand.ReadSection -> return VoiceReply(VoiceReplies.section(command.category, ops.lines()))
+            is VoiceCommand.Add -> if (command.entries.any { VoiceCommands.usualOf(it) != null }) return addUsual(command)
             is VoiceCommand.Has -> {
                 previous = command
                 val r = VoiceCommands.resolve(command.names, ops.lines().filter { it.status != LineStatus.REMOVED })
@@ -178,8 +219,7 @@ class VoiceConversation(
             is VoiceCommand.Remove -> VoiceCommands.resolve(command.names, ops.lines().filter { it.status != LineStatus.REMOVED }).notFound.isNotEmpty()
             else -> false
         }
-        val model = brain
-        if (unclear && model != null) {
+        if (unclear && model != null && !VoiceCommands.isTalk(sentence)) {
             val turn = runCatching {
                 model.understand(householdId, sentence, stateForModel(), history.toList(), people())
             }.getOrNull()
@@ -216,6 +256,49 @@ class VoiceConversation(
         if (steps.isNotEmpty()) undoSteps.addLast(steps)
         previous = if (names.isNotEmpty()) VoiceCommand.Add(names) else previous
         return VoiceReply(say(names))
+    }
+
+    /** The household's usual of [name] ("חלב" → 2 ליטר חלב 3%), or null when it has none. */
+    private fun usualFor(name: String): ProposedItem? {
+        val usuals = ops.usuals()
+        if (usuals.isEmpty()) return null
+        val id = ItemIdentity.fromText(name).id
+        usuals.firstOrNull { it.identity.id == id }?.let { return it }
+        val key = HebrewText.matchKey(name)
+        return usuals.firstOrNull { HebrewText.matchKey(it.identity.name) == key || HebrewText.matchKey(it.identity.displayName) == key }
+    }
+
+    /**
+     * "תוסיף חלב כרגיל": the amount and kind the household buys, for each product named; what it has no usual of is
+     * added as said.
+     */
+    private suspend fun addUsual(command: VoiceCommand.Add): VoiceReply {
+        val steps = mutableListOf<Step>()
+        val added = mutableListOf<String>()
+        val unknown = mutableListOf<String>()
+        // "חלב וביצים כרגיל": the usual is asked for all that was named
+        for (entry in command.entries) {
+            val name = VoiceCommands.usualOf(entry) ?: entry
+            val usual = usualFor(name)
+            if (usual != null) {
+                val before = ops.lines().firstOrNull { it.itemId == usual.identity.id && it.status == LineStatus.NEEDED }
+                ops.addItem(usual)
+                steps += Step.Added(usual.identity.id, before)
+                added += VoiceReplies.spoken(usual)
+                continue
+            }
+            val text = name
+            unknown += text
+            val before = beforeAdding(text)
+            ops.addText(text)?.also { shown ->
+                QuickEntryParser.parse(text)?.item?.id?.let { id -> steps += Step.Added(id, before) }
+                added += shown
+            }
+        }
+        if (steps.isNotEmpty()) undoSteps.addLast(steps)
+        previous = VoiceCommand.Add(command.entries.map { VoiceCommands.usualOf(it) ?: it })
+        if (added.isEmpty()) return VoiceReply(VoiceReplies.NOT_UNDERSTOOD)
+        return VoiceReply(VoiceReplies.added(added) + if (unknown.isEmpty()) "" else " " + VoiceReplies.noUsual(unknown))
     }
 
     private fun beforeAdding(entry: String): ListLine? {
@@ -359,6 +442,7 @@ class VoiceConversation(
 
     /** Carries out the model's turn; its reply is said, and what could not be done is added to it. */
     private suspend fun apply(turn: VoiceTurn): VoiceReply {
+        if (turn.ignored) return VoiceReply("", quiet = true)
         val steps = mutableListOf<Step>()
         val notFound = mutableListOf<String>()
         val addedNames = mutableListOf<String>()
@@ -458,15 +542,18 @@ class VoiceConversation(
         list = ops.lines()
             .filter { it.status != LineStatus.REMOVED }
             .take(MAX_LINES_FOR_MODEL)
-            .map { VoiceListLine(it.displayName, it.quantity?.format(), bought = it.status == LineStatus.BOUGHT, missing = it.missing) },
+            .map { VoiceListLine(it.displayName, it.quantity?.format(), bought = it.status == LineStatus.BOUGHT, missing = it.missing, category = it.category.name) },
         shopping = ops.shopping(),
         recipes = ops.recipes().map { it.name }.take(MAX_RECIPES_FOR_MODEL),
+        usual = ops.usuals().take(MAX_USUALS_FOR_MODEL).map { VoiceProduct(it.identity.displayName, it.quantity?.format()) },
+        due = ops.dueItems().take(MAX_USUALS_FOR_MODEL).map { VoiceProduct(it.identity.displayName, it.quantity?.format()) },
     )
 
     private companion object {
         const val HISTORY = 6
         const val MAX_LINES_FOR_MODEL = 80
         const val MAX_RECIPES_FOR_MODEL = 40
+        const val MAX_USUALS_FOR_MODEL = 40
         /** After a question, the verb alone is a yes ("להוסיף?" → "תוסיף"). */
         val bareYes = listOf("תוסיף", "תוסיפי", "הוסף", "הוסיפי", "תכניס", "תכניסי", "תרשום", "תרשמי", "תמחק", "תמחקי", "תנקה", "תנקי", "תסיים", "תסיימי", "סיים")
             .map(HebrewText::matchKey).toSet()
@@ -483,14 +570,16 @@ object VoiceReplies {
     const val NOT_UNDERSTOOD = "לא הבנתי. אפשר להגיד למשל: תוסיף חלב ושני לחמים."
     const val NOT_AVAILABLE = "לא הבנתי, והעוזר החכם לא זמין כרגע. אפשר להגיד למשל: תוסיף חלב."
     const val WHAT_ELSE = "מה עוד?"
+    /** In the conversation the model is shown: a sentence that was not said to the assistant, left alone. */
+    const val NOT_FOR_ME = "(לא נאמר לי, לא עשיתי כלום)"
     const val OK_NOT_DONE = "בסדר, לא נגעתי."
     const val BYE = "בשמחה. להתראות!"
     const val UNDONE = "ביטלתי."
     const val NOTHING_TO_UNDO = "אין מה לבטל."
     const val DONE = "בוצע."
     const val HELP = "אפשר להגיד למשל: תוסיף חלב ושני לחמים, קניתי עגבניות, תמחק בננות, נגמר החלב, " +
-        "תשנה את החלב ל-2, יש ביצים ברשימה, מה ברשימה, מה צריך לשקשוקה, תוסיף את המתכון של עוגה, " +
-        "תבנה רשימה לשבוע, יוצאים לקנות, סיימתי לקנות, תפתח את המחירים, או תבטל. כדי לסיים, להגיד זהו."
+        "תשנה את החלב ל-2, תוסיף ביצים כרגיל, יש ביצים ברשימה, מה ברשימה, מה נשאר בירקות, מה צריך לשקשוקה, תוסיף את המתכון של עוגה, " +
+        "תוסיף את הקבועים, יוצאים לקנות, סיימתי לקנות, תפתח את המחירים, או תבטל. כדי לסיים, להגיד זהו."
     const val SHOPPING = "עברתי למצב קנייה. בהצלחה!"
     const val ALREADY_SHOPPING = "כבר במצב קנייה."
     const val NOT_SHOPPING = "עוד לא התחלנו קנייה. כדי להתחיל, להגיד יוצאים לקנות."
@@ -515,6 +604,7 @@ object VoiceReplies {
             if (left > 0) append(if (left == 1) " פריט אחד נשאר ברשימה." else " $left פריטים נשארו ברשימה.")
         }
     }
+    fun noUsual(names: List<String>) = "ל${HebrewText.nameList(names, READ)} עוד אין כמות רגילה, אז הוספתי בלי כמות."
     fun due(names: List<String>) = "לפי הקצב שלכם, עד הקנייה הבאה כנראה ייגמרו ${HebrewText.nameList(names, READ)}. להוסיף?"
     fun favorite(names: List<String>, notFound: List<String>) = buildString {
         append("סימנתי כמועדף: ${HebrewText.nameList(names, READ)}.")
@@ -557,11 +647,32 @@ object VoiceReplies {
     }
 
     /** The list, read aloud: what is missing first, then what is left to buy. */
-    fun list(lines: List<ListLine>): String {
+    /**
+     * The open lines, said aloud: what is urgently missing first, then by the supermarket's sections when there are
+     * several ("בירקות ופירות: עגבניות ומלפפונים. במוצרי חלב וביצים: חלב."), in the order of the aisles; while
+     * shopping, what needs the fridge comes last, as the list shows it.
+     */
+    fun list(lines: List<ListLine>, shopping: Boolean = false): String {
         val needed = lines.filter { it.status == LineStatus.NEEDED }
         if (needed.isEmpty()) return if (lines.any { it.status == LineStatus.BOUGHT }) "הכול נקנה. הרשימה גמורה." else "הרשימה ריקה. מה להוסיף?"
         val missing = needed.filter { it.missing }
         val rest = needed - missing.toSet()
+        var groups = rest.groupBy { it.category }.entries.sortedBy { it.key.order }
+        if (shopping) groups = groups.sortedBy { it.key.isChilled }
+        if (groups.size > 1) return buildString {
+            append(if (needed.size == 1) "ברשימה פריט אחד." else "ברשימה ${needed.size} פריטים.")
+            if (missing.isNotEmpty()) append(" חסר בדחיפות: ${HebrewText.nameList(missing.map { spoken(it) }, READ)}.")
+            var budget = (READ - missing.size).coerceAtLeast(3)
+            var left = rest.size
+            for ((category, items) in groups) {
+                if (budget <= 0) break
+                val said = items.take(budget)
+                append(' ').append(sectionTitle(category)).append(": ").append(HebrewText.nameList(said.map { spoken(it) }, said.size)).append('.')
+                budget -= said.size
+                left -= said.size
+            }
+            if (left > 0) append(" ועוד ${if (left == 1) "פריט אחד" else "$left פריטים"}.")
+        }
         return buildString {
             append(if (needed.size == 1) "ברשימה פריט אחד" else "ברשימה ${needed.size} פריטים")
             append(": ")
@@ -571,6 +682,27 @@ object VoiceReplies {
             }
             if (rest.isNotEmpty()) append(HebrewText.nameList(rest.map { spoken(it) }, (READ - missing.size).coerceAtLeast(3)))
             append('.')
+        }
+    }
+
+    /** "בירקות ופירות", "במוצרי חלב וביצים"; the rest is "ועוד". */
+    private fun sectionTitle(category: Category) = if (category == Category.OTHER) "ועוד" else "ב${category.label}"
+
+    /** The open lines of one section ("מה נשאר בירקות?"). */
+    fun section(category: Category, lines: List<ListLine>): String {
+        val open = lines.filter { it.status == LineStatus.NEEDED && it.category == category }
+        val name = if (category == Category.OTHER) "בשאר" else "ב${category.label}"
+        if (open.isEmpty()) return "$name לא נשאר כלום ברשימה."
+        return "$name ${if (open.size == 1) "נשאר" else "נשארו"} ${HebrewText.nameList(open.map { spoken(it) }, READ)}."
+    }
+
+    /** A product with its usual amount, as said: "2 ליטר חלב". */
+    fun spoken(item: ProposedItem): String {
+        val q = item.quantity ?: return item.identity.displayName
+        return when {
+            q.unit == QuantityUnit.PIECE && q.amount == 1.0 -> item.identity.displayName
+            q.unit == QuantityUnit.PIECE -> "${Quantity.formatNumber(q.amount)} ${item.identity.displayName}"
+            else -> "${Quantity.formatNumber(q.amount)} ${spokenUnit(q)} ${item.identity.displayName}"
         }
     }
 

@@ -54,6 +54,8 @@ class VoiceConversationTest {
         override suspend fun removeRecipe(dish: Dish) { recipeLog += "-${dish.name}" }
         var due = listOf<ProposedItem>()
         override fun dueItems() = due
+        var usual = listOf<ProposedItem>()
+        override fun usuals() = usual
 
         fun status(name: String) = lines.single { it.displayName == name }.status
         fun open() = lines.filter { it.status == LineStatus.NEEDED }.map { it.displayName }
@@ -73,8 +75,10 @@ class VoiceConversationTest {
     /** A model that answers from a table, and remembers what it was asked. */
     private class FakeBrain(private val answers: Map<String, VoiceTurn?>) : VoiceBrain {
         val asked = mutableListOf<Pair<String, List<VoiceExchange>>>()
+        var lastState: VoiceState? = null
         override suspend fun understand(householdId: String, sentence: String, state: VoiceState, history: List<VoiceExchange>, people: Double): VoiceTurn? {
             asked += sentence to history
+            lastState = state
             return answers[sentence]
         }
     }
@@ -255,5 +259,110 @@ class VoiceConversationTest {
         talk.respond("לא")
         talk.respond("שיהיה לחלב הערה שלוש אחוז")
         assertEquals("3%", list.lines.single().note)
+    }
+
+    @Test
+    fun `free talk goes to the model, even when the phone could read words of it`() = runBlocking {
+        val list = FakeList()
+        val brain = FakeBrain(mapOf(
+            "אממ תוסיף חלב, לא רגע, בעצם לחם" to VoiceTurn(listOf(VoiceAction(VoiceAction.Kind.ADD, item("לחם", "BAKERY"))), "הוספתי לחם.", end = false),
+        ))
+        val talk = VoiceConversation("h", list, brain)
+        assertEquals("הוספתי לחם.", talk.respond("אממ תוסיף חלב, לא רגע, בעצם לחם").text)
+        assertEquals(listOf("לחם"), list.open())
+        // a short command stays on the phone
+        talk.respond("תוסיף ביצים")
+        assertEquals(1, brain.asked.size)
+    }
+
+    @Test
+    fun `without the model, a correction still counts only the last thing said`() = runBlocking {
+        val list = FakeList()
+        val talk = VoiceConversation("h", list, brain = null)
+        talk.respond("תוסיף חלב, לא רגע, בעצם לחם")
+        assertEquals(listOf("לחם"), list.open())
+        // the model could not be reached: the same, on the phone
+        val other = FakeList()
+        val offline = VoiceConversation("h", other, FakeBrain(emptyMap()))
+        assertEquals("הוספתי חלב.", offline.respond("אממ תוסיף חלב").text)
+        assertEquals(listOf("חלב"), other.open())
+    }
+
+    @Test
+    fun `what was not said to the assistant is left alone, and stays in the conversation`() = runBlocking {
+        val list = FakeList("חלב")
+        val brain = FakeBrain(mapOf(
+            "ילדים, לבוא לאכול כי האוכל מתקרר" to VoiceTurn(
+                listOf(VoiceAction(VoiceAction.Kind.ADD, item("אוכל"))), "", end = false, ignored = true,
+            ),
+            "תוסיף לחם כי נגמר" to VoiceTurn(listOf(VoiceAction(VoiceAction.Kind.ADD, item("לחם", "BAKERY"))), "הוספתי לחם.", end = false),
+        ))
+        val talk = VoiceConversation("h", list, brain)
+        val reply = talk.respond("ילדים, לבוא לאכול כי האוכל מתקרר")
+        assertTrue(reply.quiet)
+        assertEquals("", reply.text)
+        assertFalse(reply.end)
+        assertEquals(listOf("חלב"), list.open())
+        talk.respond("תוסיף לחם כי נגמר")
+        assertEquals(
+            VoiceExchange("ילדים, לבוא לאכול כי האוכל מתקרר", VoiceReplies.NOT_FOR_ME),
+            brain.asked.last().second.single(),
+        )
+    }
+
+    private fun usual(text: String, quantity: Quantity) = ProposedItem(ItemIdentity.fromText(text), quantity)
+
+    @Test
+    fun `as usual adds the household's usual amount, and is undone like any add`() = runBlocking {
+        val list = FakeList()
+        list.usual = listOf(usual("חלב", Quantity(2.0, QuantityUnit.LITER)), usual("ביצים", Quantity.pieces(12)))
+        val talk = VoiceConversation("h", list, FakeBrain(emptyMap()))
+        assertEquals("הוספתי 2 ליטר חלב ו12 ביצים.", talk.respond("תוסיף חלב וביצים כרגיל").text)
+        assertEquals(Quantity(2.0, QuantityUnit.LITER), list.lines.first { it.displayName == "חלב" }.quantity)
+        talk.respond("תבטל")
+        assertTrue(list.open().isEmpty())
+        // no usual yet: added as said, and told
+        assertEquals("הוספתי לחם. ללחם עוד אין כמות רגילה, אז הוספתי בלי כמות.", talk.respond("תוסיף לחם כרגיל").text)
+    }
+
+    @Test
+    fun `the regulars are what is about to run out`() = runBlocking {
+        val list = FakeList()
+        list.due = listOf(ProposedItem(ItemIdentity.fromText("חלב"), null))
+        val talk = VoiceConversation("h", list, brain = null)
+        assertEquals(VoiceReplies.due(listOf("חלב")), talk.respond("תוסיף את הקבועים").text)
+        talk.respond("כן")
+        assertEquals(listOf("חלב"), list.open())
+    }
+
+    @Test
+    fun `the list is read by the supermarket's sections, and a section alone`() = runBlocking {
+        val list = FakeList("חלב", "עגבניות", "לחם", "מלפפונים")
+        val talk = VoiceConversation("h", list, brain = null)
+        assertEquals(
+            "ברשימה 4 פריטים. בירקות ופירות: עגבניות ומלפפונים. במוצרי חלב וביצים: חלב. בלחם ומאפים: לחם.",
+            talk.respond("מה ברשימה?").text,
+        )
+        // while shopping, what needs the fridge comes last
+        assertEquals(
+            "ברשימה 4 פריטים. בירקות ופירות: עגבניות ומלפפונים. בלחם ומאפים: לחם. במוצרי חלב וביצים: חלב.",
+            VoiceReplies.list(list.lines, shopping = true),
+        )
+        assertEquals("בירקות ופירות נשארו עגבניות ומלפפונים.", talk.respond("מה נשאר בירקות?").text)
+        talk.respond("קניתי לחם")
+        assertEquals("בלחם ומאפים לא נשאר כלום ברשימה.", talk.respond("מה צריך מהמאפייה").text)
+    }
+
+    @Test
+    fun `the model is told the usuals, what runs out, and each line's section`() = runBlocking {
+        val list = FakeList("עגבניות")
+        list.usual = listOf(usual("חלב", Quantity(2.0, QuantityUnit.LITER)))
+        list.due = listOf(ProposedItem(ItemIdentity.fromText("ביצים"), Quantity.pieces(12)))
+        val brain = FakeBrain(emptyMap())
+        VoiceConversation("h", list, brain).respond("אממ מה כדאי לקנות לשבת")
+        val state = brain.lastState!!
+        assertEquals("PRODUCE", state.list.single().category)
+        assertEquals("חלב", state.usual.single().name)
+        assertEquals("ביצים", state.due.single().name)
     }
 }

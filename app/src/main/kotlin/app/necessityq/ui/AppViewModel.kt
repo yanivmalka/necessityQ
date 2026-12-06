@@ -192,6 +192,11 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
         get() = prefs.voiceAssistantSpeaks
         set(v) { prefs.voiceAssistantSpeaks = v }
 
+    /** How fast the voice assistant speaks; remembered on the phone. */
+    var voiceAssistantSpeed: app.necessityq.domain.AssistantSpeed
+        get() = app.necessityq.domain.AssistantSpeed.of(prefs.voiceAssistantRate)
+        set(v) { prefs.voiceAssistantRate = v.rate }
+
     private val voiceOps = object : app.necessityq.domain.VoiceListOps {
         private fun signedIn(): Triple<String, String, List<ListLine>> = ctx() ?: error("אין רשימה פתוחה")
 
@@ -300,6 +305,14 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
             proposeList(app.necessityq.domain.GenerateMode.DUE)
                 .filter { it.preselected }
                 .map { app.necessityq.domain.ProposedItem(it.identity, it.quantity) }
+
+        // what the household buys often, with the amount it usually buys ("תוסיף חלב כרגיל")
+        override fun usuals(): List<app.necessityq.domain.ProposedItem> =
+            snapshot.value?.stats?.values.orEmpty()
+                .filter { it.typicalQuantity != null && it.purchaseDays >= 2 }
+                .sortedByDescending { it.frequencyScore }
+                .take(60)
+                .map { app.necessityq.domain.ProposedItem(it.identity, it.typicalQuantity) }
     }
 
     private val _voiceScreen = MutableSharedFlow<app.necessityq.domain.VoiceScreen>(extraBufferCapacity = 1)

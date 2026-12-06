@@ -14,8 +14,8 @@ describe("voice assistant: requests", () => {
     if (typeof r === "string") return;
     expect(r.sentence).toBe("מה צריך לשקשוקה?");
     expect(r.list).toEqual([
-      { name: "חלב", amount: "2 ליטר", bought: false, missing: false },
-      { name: "לחם", amount: null, bought: true, missing: false },
+      { name: "חלב", amount: "2 ליטר", bought: false, missing: false, category: "OTHER" },
+      { name: "לחם", amount: null, bought: true, missing: false, category: "OTHER" },
     ]);
     expect(r.history).toHaveLength(MAX_HISTORY);
     expect(r.history[0].said).toBe("משפט 4");
@@ -34,7 +34,7 @@ describe("voice assistant: requests", () => {
     if (typeof r === "string") throw new Error(r);
     const m = voiceUserMessage(r);
     expect(m).toContain("<said>תוסיף</said>");
-    expect(m).toContain("- חלב [missing]");
+    expect(m).toContain("- חלב {OTHER} [missing]");
     expect(m).toContain("(this is the first sentence)");
     expect(m).toContain("preparing the list");
     expect(m).toContain("No saved recipes.");
@@ -84,5 +84,58 @@ describe("voice assistant: answers", () => {
     expect(parseVoiceAnswer("not json")).toBeNull();
     expect(parseVoiceAnswer(JSON.stringify({ reply: "", actions: [], end: false }))).toBeNull();
     expect(parseVoiceAnswer(JSON.stringify({ reply: "", actions: [], end: true }))?.end).toBe(true);
+  });
+});
+
+describe("voice assistant: what was not said to it", () => {
+  it("an ignored sentence does and says nothing, whatever else came back", () => {
+    const a = parseVoiceAnswer(JSON.stringify({
+      ignored: true,
+      reply: "בתיאבון",
+      end: true,
+      actions: [{ kind: "add", name: "אוכל", variant: "", amount: 0, unit: "none", category: "OTHER" }],
+    }));
+    expect(a).toEqual({ actions: [], reply: "", end: false, ignored: true });
+  });
+
+  it("an answer is not ignored unless the model says so", () => {
+    const a = parseVoiceAnswer(JSON.stringify({ reply: "הוספתי לחם.", end: false, actions: [] }));
+    expect(a?.ignored).toBe(false);
+  });
+
+  it("the rules teach corrections, exceptions and side talk", async () => {
+    const { VOICE_SYSTEM_PROMPT, VOICE_JSON_SCHEMA } = await import("../src/voice");
+    expect(VOICE_SYSTEM_PROMPT).toContain("only the last version counts");
+    expect(VOICE_SYSTEM_PROMPT).toContain("חוץ מהביצים");
+    expect(VOICE_SYSTEM_PROMPT).toContain("set ignored true");
+    expect(VOICE_JSON_SCHEMA.required).toContain("ignored");
+  });
+});
+
+
+describe("voice assistant: the usual, the regulars and the sections", () => {
+  it("keeps the usual amounts, what runs out and each line's section", () => {
+    const r = validateVoiceRequest({
+      householdId: "h1",
+      sentence: "תוסיף חלב כרגיל",
+      list: [{ name: "עגבניות", category: "PRODUCE" }, { name: "סבון", category: "NOT_A_SECTION" }],
+      usual: [{ name: "חלב", amount: "2 ליטר" }, { name: "" }, { name: "ביצים" }],
+      due: Array.from({ length: 100 }, (_, i) => ({ name: `מוצר ${i}` })),
+    });
+    if (typeof r === "string") throw new Error(r);
+    expect(r.list.map((l) => l.category)).toEqual(["PRODUCE", "OTHER"]);
+    expect(r.usual).toEqual([{ name: "חלב", amount: "2 ליטר" }, { name: "ביצים", amount: null }]);
+    expect(r.due).toHaveLength(60);
+    const m = voiceUserMessage(r);
+    expect(m).toContain("<usual>\n- חלב (2 ליטר)\n- ביצים\n</usual>");
+    expect(m).toContain("- עגבניות {PRODUCE}");
+  });
+
+  it("an old app that sends none of them is told nothing is known", () => {
+    const r = validateVoiceRequest({ householdId: "h1", sentence: "תוסיף את הקבועים" });
+    if (typeof r === "string") throw new Error(r);
+    const m = voiceUserMessage(r);
+    expect(m).toContain("<usual>\nNot known yet.\n</usual>");
+    expect(m).toContain("Nothing is about to run out.");
   });
 });

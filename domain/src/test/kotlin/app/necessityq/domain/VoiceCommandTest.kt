@@ -2,6 +2,7 @@ package app.necessityq.domain
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class VoiceCommandTest {
@@ -99,5 +100,60 @@ class VoiceCommandTest {
         assertEquals(VoiceCommand.Open(VoiceScreen.PRICES), VoiceCommands.parse("תפתח את המחירים"))
         assertEquals(VoiceCommand.Open(VoiceScreen.SETTINGS), VoiceCommands.parse("לך להגדרות"))
         assertEquals(VoiceCommand.Open(VoiceScreen.MESSAGES), VoiceCommands.parse("תפתח את הצ'אט פוד"))
+    }
+
+    @Test
+    fun `a correction keeps only what was said last`() {
+        assertEquals("תוסיף לחם", VoiceCommands.lastSaid("תוסיף חלב, לא רגע, בעצם לחם"))
+        assertEquals("קניתי קוטג'", VoiceCommands.lastSaid("קניתי גבינה, סליחה, התכוונתי קוטג'"))
+        assertEquals("תמחק את הבננות", VoiceCommands.lastSaid("תוסיף בננות, בעצם תמחק את הבננות"))
+        assertEquals("תוסיף חלב ולחם", VoiceCommands.lastSaid("תוסיף חלב ולחם"))
+        // nothing after the correction: the sentence as it was
+        assertEquals("תוסיף חלב, בעצם", VoiceCommands.lastSaid("תוסיף חלב, בעצם"))
+        assertEquals(VoiceCommand.Add(listOf("לחם")), VoiceCommands.parse(VoiceCommands.lastSaid("תוסיף חלב, לא רגע, בעצם לחם")))
+    }
+
+    @Test
+    fun `thinking aloud is not a product`() {
+        assertEquals(VoiceCommand.Add(listOf("חלב")), VoiceCommands.parse("אממ תוסיף חלב"))
+        assertEquals(VoiceCommand.Add(listOf("חלב")), VoiceCommands.parse("תוסיף אה חלב"))
+    }
+
+    @Test
+    fun `free talk is told from a short command`() {
+        for (s in listOf(
+            "תוסיף חלב", "קניתי לחם ועגבניות", "מה ברשימה?", "זהו", "כן", "תבטל", "תבנה רשימה לשבוע", "נגמר החלב",
+            "תפתח את המחירים", "2 קוטג' 5%",
+        )) assertEquals(s, false, VoiceCommands.isTalk(s))
+        for (s in listOf(
+            "אממ תוסיף חלב", "תוסיף חלב, לא רגע, בעצם לחם", "קניתי הכול חוץ מהביצים", "תוסיף פסטה כי באים אורחים מחר",
+            "קניתי חלב ותוסיף לחם", "תוסיף חלב לא לחם", "אתמול קנינו חלב והוא היה חמוץ אז אולי ניקח אחר",
+        )) assertEquals(s, true, VoiceCommands.isTalk(s))
+    }
+
+    @Test
+    fun `a question about one section of the supermarket`() {
+        assertEquals(VoiceCommand.ReadSection(Category.PRODUCE), VoiceCommands.parse("מה נשאר בירקות?"))
+        assertEquals(VoiceCommand.ReadSection(Category.DAIRY), VoiceCommands.parse("מה צריך מהמקרר"))
+        assertEquals(VoiceCommand.ReadSection(Category.PRODUCE), VoiceCommands.parse("מה נשאר במחלקת הירקות"))
+        assertEquals(VoiceCommand.ReadSection(Category.DAIRY), VoiceCommands.parse("מה יש במוצרי חלב"))
+        assertEquals(VoiceCommand.ReadSection(Category.FROZEN), VoiceCommands.parse("מה צריך בקפואים?"))
+        // not a section: a dish, the house
+        assertTrue(VoiceCommands.parse("מה צריך לשקשוקה?") !is VoiceCommand.ReadSection)
+        assertTrue(VoiceCommands.parse("מה יש בבית") !is VoiceCommand.ReadSection)
+        assertEquals(VoiceCommand.ReadList, VoiceCommands.parse("מה צריך לקנות"))
+    }
+
+    @Test
+    fun `as usual, and the regulars`() {
+        assertEquals("חלב", VoiceCommands.usualOf("חלב כרגיל"))
+        assertEquals("קוטג", VoiceCommands.usualOf("את הרגיל של הקוטג'")?.removePrefix("ה"))
+        assertEquals("ביצים", VoiceCommands.usualOf("ביצים כמו תמיד"))
+        assertNull(VoiceCommands.usualOf("חלב 3%"))
+        assertEquals(false, VoiceCommands.isTalk("תוסיף חלב כרגיל"))
+        assertEquals(false, VoiceCommands.isTalk("תוסיף ביצים כמו תמיד"))
+        assertEquals(VoiceCommand.WeekList, VoiceCommands.parse("תוסיף את הקבועים"))
+        assertEquals(VoiceCommand.WeekList, VoiceCommands.parse("מה שאנחנו קונים כל שבוע"))
+        assertEquals(false, VoiceCommands.isTalk("תוסיף את מה שאנחנו קונים כל שבוע"))
     }
 }
