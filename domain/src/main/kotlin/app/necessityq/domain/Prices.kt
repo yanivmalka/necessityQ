@@ -387,6 +387,19 @@ data class UnitPrice(val low: Double, val high: Double, val per: String)
 object UnitPrices {
     const val PER_UNIT = "ליח'"
 
+    /** Under the price of a chosen product sold by weight whose price unit is not known: the branch's own price. */
+    const val AS_PUBLISHED = "מחיר בסופר"
+
+    /**
+     * The name of the product the household chose for an item, to show next to the item's own name (on the tile and
+     * at the top of its page); null when nothing is chosen or the product's name is the item's name.
+     */
+    fun chosenName(info: ItemPriceInfo?, itemName: String): String? {
+        val p = info?.preferred ?: return null
+        val name = p.name.trim().ifEmpty { return null }
+        return name.takeUnless { HebrewText.matchKey(it) == HebrewText.matchKey(itemName) }
+    }
+
     /**
      * [info]'s basic price: the chosen product's, else the typical range. Null when the item is sold by weight but per
      * what weight is not known (no price rather than a wrong one).
@@ -394,7 +407,9 @@ object UnitPrices {
     fun of(info: ItemPriceInfo, unit: WeightPriceUnit): UnitPrice? {
         val p = info.preferred
         return when {
-            p != null && p.soldByWeight -> unit.of(p)?.let { UnitPrice(it, it, unit.label) }
+            // the chosen product always has a price: its own, as the branch published it, when per what weight is
+            // not known (a chosen product must never fall back to "במשקל · 3 מוצרים", #129)
+            p != null && p.soldByWeight -> unit.of(p)?.let { UnitPrice(it, it, unit.label) } ?: UnitPrice(p.price, p.price, AS_PUBLISHED)
             p != null -> UnitPrice(p.price, p.price, PER_UNIT)
             info.perKilo -> UnitPrice(unit.fromKilo(info.low), unit.fromKilo(info.high), unit.label)
             ItemPrices.byWeight(info.candidates) -> null

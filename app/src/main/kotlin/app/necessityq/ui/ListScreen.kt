@@ -1586,6 +1586,18 @@ private fun ProductTile(
                                         )
                                     }
                                 }
+                                // the exact product the household chose for it, under its name (#129)
+                                app.necessityq.domain.UnitPrices.chosenName(priceInfo, line.displayName)?.let { chosen ->
+                                    Text(
+                                        chosen,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(top = 2.dp),
+                                    )
+                                }
                                 // a recipe's exact need, rounded up to what the shop sells ("לקנות 1.5 ליטר · צריך 1.1 ליטר")
                                 val toBuy = line.toBuy(packs)
                                 val need = line.quantity

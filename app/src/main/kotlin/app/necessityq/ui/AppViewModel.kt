@@ -1727,10 +1727,58 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
      * The branch whose prices the list shows: the followed branch the user is standing in (by
      * coordinates), otherwise the first one the household follows.
      */
-    val primaryBranchId: StateFlow<String?> = combine(selectedPriceBranches, hereBranch, activeStop) { ids, here, stop ->
-        // by id only: the list's prices don't wait for the (large) index of all branches
-        here?.branch?.id?.takeIf { it in ids } ?: stop?.takeIf { it in ids } ?: ids.firstOrNull()
+    val primaryBranchId: StateFlow<String?> = combine(selectedPriceBranches, hereBranch, activeStop, branchPrices) { ids, here, stop, loaded ->
+        // by id only: the list's prices don't wait for the (large) index of all branches. The branch the user is
+        // standing in wins, followed or not, once its prices are here (a visit loads them, see visitBranch)
+        app.necessityq.domain.BranchVisits.primary(here?.branch?.id, ids, loaded.keys, stop)
     }.distinctUntilChanged().stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    /** Branches whose visit was already announced in this run ("אתם ב… — המחירים שלו נטענו"). */
+    private val visitsTold = mutableSetOf<String>()
+
+    init {
+        // standing in any supermarket, followed or not: its prices are fetched at once (the server reads the branch's
+        // files on demand) and the list, the item pages and the scanner compare by them, without asking and without
+        // following it — the household's own branches stay as they are
+        viewModelScope.launch {
+            combine(hereBranch, selectedPriceBranches) { here, followed -> here?.branch to followed }
+                .map { (branch, followed) -> branch?.takeIf { app.necessityq.domain.BranchVisits.toLoad(it.id, followed) != null } }
+                .distinctUntilChanged { a, b -> a?.id == b?.id }
+                .collect { branch -> branch?.let(::visitBranch) }
+        }
+    }
+
+    /** Loads the prices of a branch the user walked into (not one the household follows) for this visit. */
+    private fun visitBranch(branch: app.necessityq.domain.PriceBranch) {
+        // the copy on the device (or the server's current one) at once
+        loadPrices(branch.id)
+        viewModelScope.launch {
+            // then the server reads the branch's files now, when what it has is not recent
+            runCatching { container.prices.requestRefresh(branch.id) }
+            runCatching { container.prices.prices(branch.id) }.getOrNull()?.let { p ->
+                if (branchPrices.value[branch.id]?.updatedAtMillis != p.updatedAtMillis) branchPrices.update { it + (branch.id to p) }
+            }
+            if (branch.id in visitsTold) return@launch
+            visitsTold += branch.id
+            _messages.tryEmit(
+                if (branchPrices.value.containsKey(branch.id)) "אתם ב${branch.title} — המחירים של הסופר נטענו, והרשימה מושווית לפיהם"
+                else "אתם ב${branch.title} — המחירים של הסופר הזה עוד לא זמינים",
+            )
+        }
+    }
+
+    /** While the app is open, the location is checked every few minutes: walking into a supermarket is noticed. */
+    private var visitWatch: kotlinx.coroutines.Job? = null
+
+    private fun watchVisits() {
+        if (visitWatch?.isActive == true) return
+        visitWatch = viewModelScope.launch {
+            while (true) {
+                locate()
+                kotlinx.coroutines.delay(VISIT_CHECK_MILLIS)
+            }
+        }
+    }
 
     val primaryBranch: StateFlow<app.necessityq.domain.PriceBranch?> = combine(priceBranches, primaryBranchId, hereBranch) { all, id, here ->
         if (id == null) null else here?.branch?.takeIf { it.id == id } ?: all.firstOrNull { it.id == id }
@@ -2271,7 +2319,8 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
 
     /** Prices of every followed branch, downloading the ones not loaded yet. */
     private suspend fun followedPrices(): Map<String, app.necessityq.domain.BranchPrices> {
-        val ids = selectedPriceBranches.value
+        // the branch the user is standing in counts too, followed or not (its prices were loaded for the visit)
+        val ids = (selectedPriceBranches.value + listOfNotNull(hereBranch.value?.branch?.id)).distinct()
         ids.filter { !branchPrices.value.containsKey(it) }.forEach { id ->
             runCatching { container.prices.prices(id) }.getOrNull()?.let { p -> branchPrices.update { it + (id to p) } }
         }
@@ -3061,6 +3110,8 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
     fun onBackground() {
         presenceJob?.cancel()
         presenceJob = null
+        visitWatch?.cancel()
+        visitWatch = null
         // not in viewModelScope's cancelled work: a short one-off write
         viewModelScope.launch { runCatching { container.household.setPresence(false) } }
     }
@@ -3069,8 +3120,8 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
         startPresence()
         // back in the app: promotions and stock are checked again when the last check is half an hour old
         refreshOffers()
-        // standing in a followed branch while preparing the list? (offers to switch to shopping)
-        if (mode.value == ListMode.PLAN) locate()
+        // standing in a supermarket? A followed one offers to switch to shopping; any other has its prices loaded
+        watchVisits()
         if (!prefs.autoCheckUpdates) return
         if (System.currentTimeMillis() - lastUpdateCheck < 15 * 60_000L) return
         when (_update.value) {
@@ -3179,6 +3230,9 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
 
     companion object {
         const val MAX_BRANCHES = 5
+
+        /** How often the location is checked while the app is open, to notice walking into a supermarket. */
+        const val VISIT_CHECK_MILLIS = 3 * 60_000L
         /** A voice conversation left this long is over: the next opening starts a new one. */
         const val VOICE_KEEP_MS = 30 * 60 * 1000L
         /** The largest receipt file (a PDF) sent to be read: the server takes up to 6 MB (functions/src/receipt.ts). */

@@ -245,3 +245,57 @@ object PriceVerdicts {
         return PriceVerdict(level, reasons)
     }
 }
+
+/**
+ * A barcode is accepted only after the camera has read the same code several times, like a fingerprint reader that
+ * waits for a steady match: a read taken before the lens focused (a wrong digit, a wrong check digit) never comes back
+ * as a result. Feed every frame's reads to [offer]; it returns the code once it is confirmed.
+ *
+ * - A retail code (EAN-8, UPC-A, EAN-13) with a wrong check digit is dropped at once.
+ * - A code must be read [needed] times; a code that cannot be checked (other lengths) needs [neededUnchecked].
+ * - Reads of a different code do not reset the count: the code that reaches the count first wins, so a stray misread
+ *   between good frames costs nothing.
+ */
+class BarcodeConsensus(private val needed: Int = 3, private val neededUnchecked: Int = 5) {
+    private val counts = LinkedHashMap<String, Int>()
+    private val required = HashMap<String, Int>()
+
+    /** Reads of the code leading so far (0 before any read), for "מאמת 2/3" on the scanning screen. */
+    val progress: Int get() = leader()?.value ?: 0
+
+    /** How many reads the leading code needs. */
+    val target: Int get() = leader()?.key?.let { required[it] } ?: needed
+
+    /** The confirmed code, or null while still reading. Reads that are not product barcodes are ignored. */
+    fun offer(raw: String): String? {
+        val trimmed = raw.trim()
+        val code = Barcodes.normalize(trimmed) ?: return null
+        if (!Barcodes.hasValidCheckDigit(trimmed)) return null
+        val n = (counts[code] ?: 0) + 1
+        counts[code] = n
+        val need = required.getOrPut(code) { if (checkable(trimmed)) needed else neededUnchecked }
+        return code.takeIf { n >= need }
+    }
+
+    fun reset() {
+        counts.clear()
+        required.clear()
+    }
+
+    private fun leader() = counts.maxByOrNull { it.value }
+
+    private fun checkable(digits: String) = digits.length == 8 || digits.length == 12 || digits.length == 13
+}
+
+/**
+ * The branch whose prices the list shows. The branch the user is standing in comes first, followed or not, as soon as
+ * its prices are here (a visit to a branch the household does not follow loads them without following it); then the
+ * stop of the trip, then the first followed branch.
+ */
+object BranchVisits {
+    fun primary(hereId: String?, followed: List<String>, loaded: Set<String>, stop: String?): String? =
+        hereId?.takeIf { it in followed || it in loaded } ?: stop?.takeIf { it in followed } ?: followed.firstOrNull()
+
+    /** A branch the user is standing in whose prices should be fetched for the visit: known, and not followed. */
+    fun toLoad(hereId: String?, followed: List<String>): String? = hereId?.takeIf { it !in followed }
+}

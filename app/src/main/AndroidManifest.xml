@@ -10,6 +10,9 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- צ'אט פוד: a tag or quote vibrates too -->
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- the app's own barcode scanner (reads a code several times before it answers); without it Google's scanner opens -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
 
     <!-- the voice assistant listens and speaks through the phone's own services; Android 11+ hides them unless named -->
     <queries>
@@ -430,6 +433,11 @@
         </activity-alias>
         <!-- end of palette icons -->
 
+        <!-- the barcode scanner: the camera reads a code several times and answers only when the reads agree -->
+        <activity
+            android:name=".ui.ScanActivity"
+            android:exported="false" />
+
         <!-- צ'אט פוד: pushes of tags and quotes, also while the app is closed -->
         <service
             android:name=".data.firebase.ChatPushService"
@@ -444,7 +452,7 @@
             android:name="com.google.android.gms.ads.APPLICATION_ID"
             android:value="${admobAppId}" />
 
-        <!-- installs Google's barcode-scanner module together with the app (no camera permission needed) -->
+        <!-- installs Google's barcode-scanner module together with the app: the scanner without camera permission -->
         <meta-data
             android:name="com.google.mlkit.vision.DEPENDENCIES"
             android:value="barcode_ui" />

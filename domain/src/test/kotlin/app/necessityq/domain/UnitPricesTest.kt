@@ -41,6 +41,20 @@ class UnitPricesTest {
         assertNull(UnitPrices.of(p, WeightPriceUnit.KILO))
     }
 
+    // #129: a chosen product sold by weight without a known price unit showed "במשקל · 3 מוצרים", as if nothing was chosen
+    @Test fun `a chosen product always has a price, even by weight with an unknown unit`() {
+        val salad = BranchProduct("9", "כרובית חסלט", "יעל ירק עלים", null, "יח", true, true, 26.9, null, "", 26.9, 26.9, measure = "יח")
+        val p = info(listOf(byWeight("1", 3.9, "יח"), salad), preferred = salad, low = 3.9, high = 26.9)
+        assertEquals(UnitPrice(26.9, 26.9, UnitPrices.AS_PUBLISHED), UnitPrices.of(p, WeightPriceUnit.KILO))
+    }
+
+    @Test fun `the chosen product's name is shown next to the item's`() {
+        val salad = BranchProduct("9", "כרובית חסלט", "", null, "", false, false, 26.9, null, "", 26.9, 26.9)
+        assertEquals("כרובית חסלט", UnitPrices.chosenName(info(listOf(salad), preferred = salad, low = 26.9, high = 26.9), "כרוב"))
+        assertNull(UnitPrices.chosenName(info(listOf(salad), low = 26.9, high = 26.9), "כרוב"))
+        assertNull(UnitPrices.chosenName(info(listOf(salad), preferred = salad, low = 26.9, high = 26.9), "כרובית חסלט"))
+    }
+
     @Test fun `a comparison by weight is shown in the chosen unit`() {
         val c = PriceComparison("a", 0.1, CompareBasis.TYPICAL, BranchPriceRange("a", 10.0, 12.0), emptyList(), unitKilos = 1.0)
         assertEquals(BranchPriceRange("a", 1.0, 1.2).low, c.shown(c.here, WeightPriceUnit.HUNDRED_GRAMS).low, 1e-9)
