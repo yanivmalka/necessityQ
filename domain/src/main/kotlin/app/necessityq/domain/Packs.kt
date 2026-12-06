@@ -34,6 +34,16 @@ data class Pack(val pieces: Int = 1, val each: Quantity? = null) {
     }
 
     /**
+     * [q] as the content when this is one sized unit (a 2 L carton) and [q] counts such units: "2 יח'" of it is "4 ליטר",
+     * as it is bought and read; else [q] itself. A package count ("חב'") is left as it is.
+     */
+    fun asContent(q: Quantity): Quantity {
+        val t = total
+        if (pieces != 1 || t == null || q.unit != QuantityUnit.PIECE) return q
+        return Quantity.fromBase(t.baseAmount * q.amount, t.dimension)
+    }
+
+    /**
      * How many packs [q] is: packages as they are; pieces in packs of [pieces] (30 eggs: one tray); a weight or a
      * volume in packs of [total] (4 ליטר: two 2 L cartons). Null when [q] can't be read in packs of this one.
      */
@@ -53,7 +63,8 @@ data class Pack(val pieces: Int = 1, val each: Quantity? = null) {
         if (like?.unit == QuantityUnit.PACKAGE) return Quantity(n.toDouble(), QuantityUnit.PACKAGE)
         if (pieces > 1 && (like == null || like.dimension == Dimension.COUNT)) return Quantity.pieces(n * pieces)
         val t = total
-        if (t != null && (like == null || like.dimension == t.dimension)) return Quantity.fromBase(t.baseAmount * n, t.dimension)
+        // a count of sized units ("2 יח'" of a 2 L carton) is written as the content ("4 ליטר")
+        if (t != null && (like == null || like.dimension == t.dimension || (pieces == 1 && like.unit == QuantityUnit.PIECE))) return Quantity.fromBase(t.baseAmount * n, t.dimension)
         if (pieces > 1) return Quantity.pieces(n * pieces)
         return Quantity(n.toDouble(), if (like?.unit == QuantityUnit.PIECE) QuantityUnit.PIECE else QuantityUnit.PACKAGE)
     }
@@ -73,16 +84,17 @@ data class Pack(val pieces: Int = 1, val each: Quantity? = null) {
     /** One pack more or less than [q] ([delta]), never below one; null when [q] can't be read in packs. */
     fun step(q: Quantity?, delta: Int): Quantity? {
         if (q == null) return if (delta > 0) quantityOf(1) else null
-        val n = packsIn(q) ?: return null
+        val n = packsIn(asContent(q)) ?: return null
         val whole = if (abs(n - Math.round(n)) < 1e-6) Math.round(n).toInt() else if (delta > 0) n.toInt() else ceil(n).toInt()
-        return quantityOf(max(1, whole + delta), q)
+        return quantityOf(max(1, whole + delta), asContent(q))
     }
 
     /**
      * [q] as shown with its packs: "30 יח' · מארז 30", "16 יח' · 2 מארזים של 8", "4 ליטר · 2 יח' של 2 ליטר". Just [q] when
      * it is a single pack whose content says it all ("2 ליטר"), or when it is not a whole number of packs.
      */
-    fun describe(q: Quantity): String {
+    fun describe(amount: Quantity): String {
+        val q = asContent(amount)
         packsOnly(q)?.let { return it }
         val n = packsIn(q) ?: return q.format()
         val whole = Math.round(n)
@@ -141,7 +153,7 @@ fun describeAmount(name: String, variant: String?, q: Quantity, pack: Pack?): St
  * anything else as it is ("2 ליטר").
  */
 fun stepperAmount(name: String, variant: String?, q: Quantity, pack: Pack?): String =
-    (if (pack != null) pack.packsOnly(q) else PackSizes.packLabel(name, variant, q)) ?: q.format()
+    (if (pack != null) pack.packsOnly(q) else PackSizes.packLabel(name, variant, q)) ?: (pack?.asContent(q) ?: q).format()
 
 /** The pack of a product in a price file, from its amount and unit and from its name. */
 object ProductPacks {

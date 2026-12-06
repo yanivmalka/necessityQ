@@ -57,8 +57,9 @@ class ItemSearchTest {
         assertEquals("לחם", bread.first())
         assertTrue(bread.toString(), bread.contains("לחם אחיד פרוס"))
         assertFalse(bread.toString(), bread.any { it.startsWith("לחמית") })
-        // not dropped: crackers and crumbs are offered, each under its own section, after the bread
-        assertTrue(g.toString(), g.of(Category.BREAKFAST_SNACKS).any { it.startsWith("לחמית") })
+        // #89: a whole word typed is not offered as the beginning of another ("לחמית" crackers); crumbs, where "לחם" is a word, stay
+        assertTrue(g.toString(), g.of(Category.BREAKFAST_SNACKS).none { it.startsWith("לחמית") })
+        assertTrue(g.toString(), g.all().none { it.startsWith("לחמית") })
         assertTrue(g.toString(), g.of(Category.PANTRY).any { it.startsWith("פירורי לחם") })
         assertEquals(1, g.count { it.main })
     }
@@ -118,7 +119,7 @@ class ItemSearchTest {
         val bread = names(g.first().items)
         assertTrue(bread.toString(), bread.containsAll(listOf("לחם", "לחם מלא")))
         assertFalse(bread.toString(), bread.contains("לחמית"))
-        assertTrue(g.of(Category.BREAKFAST_SNACKS).contains("לחמית"))
+        assertFalse(g.all().contains("לחמית"))
         assertEquals(Completion.Source.MINE, g.first().items.first { it.identity.name == "לחם מלא" }.source)
         // a different kind than the one typed is not offered as it
         assertEquals(listOf("קוטג' 5%"), groups("קוטג 5%", stats, products = null).all())
