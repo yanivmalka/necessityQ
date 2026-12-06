@@ -44,8 +44,26 @@ data class VoiceAction(val kind: Kind, val item: InterpretedItem, val text: Stri
 data class VoiceTurn(val actions: List<VoiceAction>, val reply: String, val end: Boolean, val ignored: Boolean = false)
 
 /**
+ * Why the model could not answer, so the assistant says what is wrong instead of a bare "not available" (#125).
+ * [spoken] is said to the household.
+ */
+enum class VoiceBrainProblem(val spoken: String) {
+    OFFLINE("אין חיבור לאינטרנט"),
+    SLOW("העוזר החכם לא ענה בזמן"),
+    LIMIT("נגמרה המכסה היומית של העוזר החכם"),
+    NOT_SET_UP("העוזר החכם עוד לא הוגדר בשרת"),
+    NOT_SIGNED_IN("צריך להיות מחוברים לחשבון"),
+    NOT_MEMBER("החשבון לא מחובר לבית הזה"),
+    FAILED("העוזר החכם נתקל בתקלה"),
+}
+
+/** Thrown by a [VoiceBrain] that could not ask the model, with the reason. */
+class VoiceBrainUnavailable(val problem: VoiceBrainProblem, cause: Throwable? = null) : Exception(problem.name, cause)
+
+/**
  * Port: the assistant's understanding of what the phone's own reading can't follow ("מה צריך לשקשוקה?", "תוריד את
- * כל הירקות", "מה להכין לארוחת ערב?"): Gemini, through a cloud function. Null = could not ask (offline, the limit).
+ * כל הירקות", "מה להכין לארוחת ערב?"): Gemini, through a cloud function. Null = nothing usable came back; a
+ * [VoiceBrainUnavailable] tells why it could not be asked (offline, too slow, the limit).
  */
 interface VoiceBrain {
     suspend fun understand(
@@ -131,6 +149,10 @@ class VoiceConversation(
     /** What the assistant asked about ("להוסיף?", "בטוח?"), waiting for yes or no. */
     private var pending: Pending? = null
     private val undoSteps = ArrayDeque<List<Step>>()
+    /** Why the model failed on the sentence being answered; null when it answered or was not asked. */
+    private var brainProblem: VoiceBrainProblem? = null
+    /** True when the model was asked about the sentence being answered and gave nothing. */
+    private var brainFailed = false
 
     private sealed interface Pending {
         data class AddNames(val names: List<String>) : Pending
@@ -168,14 +190,11 @@ class VoiceConversation(
         val asked = pending
         pending = null
         val model = brain
+        brainProblem = null
+        brainFailed = false
         // free talk ("אממ תוסיף חלב, לא רגע, בעצם לחם כי באים אורחים") is the model's to understand: what is asked,
         // what is only thought aloud or said to someone else, and what to leave
-        if (model != null && VoiceCommands.isTalk(sentence)) {
-            val turn = runCatching {
-                model.understand(householdId, sentence, stateForModel(), history.toList(), people())
-            }.getOrNull()
-            if (turn != null) return apply(turn)
-        }
+        if (model != null && VoiceCommands.isTalk(sentence)) ask(model, sentence)?.let { return apply(it) }
         // without the model, the last thing said after a correction counts
         val command = VoiceCommands.parse(VoiceCommands.lastSaid(sentence), previous)
             ?: if (asked != null && HebrewText.matchKey(sentence) in bareYes) VoiceCommand.Yes else null
@@ -219,20 +238,46 @@ class VoiceConversation(
             is VoiceCommand.Remove -> VoiceCommands.resolve(command.names, ops.lines().filter { it.status != LineStatus.REMOVED }).notFound.isNotEmpty()
             else -> false
         }
-        if (unclear && model != null && !VoiceCommands.isTalk(sentence)) {
-            val turn = runCatching {
-                model.understand(householdId, sentence, stateForModel(), history.toList(), people())
-            }.getOrNull()
-            if (turn != null) return apply(turn)
-        }
+        if (unclear && model != null && !VoiceCommands.isTalk(sentence)) ask(model, sentence)?.let { return apply(it) }
         return when (command) {
-            is VoiceCommand.Add -> add(command)
+            // the model could not read words that are not a known product ("אוסף חלב"): asked, not written as they are
+            is VoiceCommand.Add -> if (brainFailed) addClear(command) else add(command)
             is VoiceCommand.Bought, is VoiceCommand.Remove, is VoiceCommand.Missing -> change(command)
             is VoiceCommand.SetQuantity -> VoiceReply(VoiceReplies.notFound(listOf(command.name)))
             is VoiceCommand.Favorite -> VoiceReply(VoiceReplies.notFound(command.names))
             is VoiceCommand.AddRecipe -> VoiceReply(VoiceReplies.noRecipe(command.name))
-            else -> VoiceReply(if (model == null || command != null) VoiceReplies.NOT_UNDERSTOOD else VoiceReplies.NOT_AVAILABLE)
+            else -> VoiceReply(if (model == null || command != null) VoiceReplies.NOT_UNDERSTOOD else VoiceReplies.notAvailable(brainProblem))
         }
+    }
+
+    /** The model's answer to [sentence], or null (with [brainFailed] and [brainProblem] set) when it gave none. */
+    private suspend fun ask(model: VoiceBrain, sentence: String): VoiceTurn? {
+        val turn = try {
+            model.understand(householdId, sentence, stateForModel(), history.toList(), people())
+        } catch (e: VoiceBrainUnavailable) {
+            brainProblem = e.problem
+            null
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            brainProblem = VoiceBrainProblem.FAILED
+            null
+        }
+        if (turn == null) brainFailed = true
+        return turn
+    }
+
+    /**
+     * Adds what was clearly understood; words the model should have read and could not ("אוסף חלב") are offered
+     * back as heard, and added only after a yes.
+     */
+    private suspend fun addClear(command: VoiceCommand.Add): VoiceReply {
+        val (unclear, clear) = command.entries.partition { QuickAddIntent.needsReading(it, ops.known()) }
+        val done = if (clear.isNotEmpty()) add(VoiceCommand.Add(clear)) else null
+        if (unclear.isEmpty()) return done ?: VoiceReply(VoiceReplies.NOT_UNDERSTOOD)
+        pending = Pending.AddNames(unclear)
+        val before = done?.text?.takeIf { it != VoiceReplies.NOT_UNDERSTOOD }?.let { "$it " }.orEmpty()
+        return VoiceReply(before + VoiceReplies.unsure(unclear, brainProblem))
     }
 
     private suspend fun add(command: VoiceCommand.Add): VoiceReply {
@@ -569,6 +614,16 @@ object VoiceReplies {
     const val GREETING = "כן? מה להוסיף לרשימה?"
     const val NOT_UNDERSTOOD = "לא הבנתי. אפשר להגיד למשל: תוסיף חלב ושני לחמים."
     const val NOT_AVAILABLE = "לא הבנתי, והעוזר החכם לא זמין כרגע. אפשר להגיד למשל: תוסיף חלב."
+
+    /** Not understood, and the model could not help: with the reason when known ("אין חיבור לאינטרנט"). */
+    fun notAvailable(problem: VoiceBrainProblem?): String =
+        if (problem == null) NOT_AVAILABLE else "לא הבנתי, והעוזר החכם לא זמין: ${problem.spoken}. אפשר להגיד למשל: תוסיף חלב."
+
+    /** Words the model could not read, offered back before they are written on the list. */
+    fun unsure(heard: List<String>, problem: VoiceBrainProblem?): String {
+        val why = problem?.let { " (${it.spoken})" }.orEmpty()
+        return "לא הבנתי בוודאות: ${heard.joinToString(", ")}$why. להוסיף כך?"
+    }
     const val WHAT_ELSE = "מה עוד?"
     /** In the conversation the model is shown: a sentence that was not said to the assistant, left alone. */
     const val NOT_FOR_ME = "(לא נאמר לי, לא עשיתי כלום)"

@@ -64,6 +64,10 @@ object VoiceCommands {
     private val verbs: Map<String, Kind> = buildMap {
         for (w in listOf("תוסיף", "תוסיפי", "הוסף", "הוסיפי", "תכניס", "תכניסי", "הכנס", "תרשום", "תרשמי", "רשום", "צריך", "צריכה", "לקנות", "קנה"))
             put(HebrewText.matchKey(w), Kind.ADD)
+        // the plural, and how speech recognition often hears "תוסיף" ("אוסף חלב", "תוסף חלב"), so the verb is not
+        // taken for part of the product's name (#125)
+        for (w in listOf("תוסיפו", "הוסיפו", "תכניסו", "תרשמו", "תשים", "תשימי", "תשימו", "שים", "אוסיף", "נוסיף", "אוסף", "תוסף"))
+            put(HebrewText.matchKey(w), Kind.ADD)
         for (w in listOf("קניתי", "קנינו", "לקחתי", "לקחנו", "סמן", "סמני", "תסמן", "תסמני"))
             put(HebrewText.matchKey(w), Kind.BOUGHT)
         for (w in listOf("תמחק", "תמחקי", "מחק", "מחקי", "תסיר", "תסירי", "הסר", "הסירי", "תוריד", "תורידי", "הורד", "הורידי"))

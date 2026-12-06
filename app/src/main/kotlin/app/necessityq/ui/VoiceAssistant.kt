@@ -44,7 +44,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -56,7 +55,6 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import app.necessityq.domain.VoiceReplies
 import app.necessityq.ui.icons.Icons
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
@@ -192,7 +190,8 @@ private class VoiceMouth(context: Context, private var rate: Float) {
 
 private enum class Phase { LISTENING, THINKING, SPEAKING, PAUSED }
 
-private data class Bubble(val mine: Boolean, val text: String)
+/** One message of the voice conversation: what I said ([mine]) or what the assistant answered. */
+data class Bubble(val mine: Boolean, val text: String)
 
 /**
  * A conversation with the voice assistant: it listens, does what was asked on the list, answers aloud, and listens
@@ -204,23 +203,26 @@ private data class Bubble(val mine: Boolean, val text: String)
 @Composable
 fun VoiceAssistantSheet(vm: AppViewModel, systemDialog: Boolean, onClose: () -> Unit) {
     val context = LocalContext.current
-    val conversation = remember { vm.voiceConversation() }
-    if (conversation == null) {
+    // the conversation lives in the view model: closing the assistant does not forget it (#125)
+    var session by remember { mutableStateOf(vm.voiceSession()) }
+    val current = session
+    if (current == null) {
         LaunchedEffect(Unit) { onClose() }
         return
     }
+    val conversation = current.conversation
     val ear = remember { VoiceEar(context) }
     var speed by remember { mutableStateOf(vm.voiceAssistantSpeed) }
     val mouth = remember { VoiceMouth(context, speed.rate) }
     DisposableEffect(Unit) { onDispose { ear.destroy(); mouth.shutdown() } }
     val inApp = !systemDialog && ear.available
 
-    val bubbles = remember { mutableStateListOf(Bubble(mine = false, text = VoiceReplies.GREETING)) }
+    val bubbles = current.bubbles
     var phase by remember { mutableStateOf(Phase.LISTENING) }
     var partial by remember { mutableStateOf("") }
     var level by remember { mutableFloatStateOf(0f) }
     var speaks by remember { mutableStateOf(vm.voiceAssistantSpeaks) }
-    var canUndo by remember { mutableStateOf(false) }
+    var canUndo by remember(conversation) { mutableStateOf(conversation.canUndo) }
     var mute by remember { mutableStateOf(false) }
     val wake = remember { Channel<Unit>(Channel.CONFLATED) }
     val dialogResult = remember { Channel<Heard>(Channel.CONFLATED) }
@@ -326,6 +328,12 @@ fun VoiceAssistantSheet(vm: AppViewModel, systemDialog: Boolean, onClose: () -> 
                         if (speaks) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
                         contentDescription = if (speaks) "התשובות נאמרות בקול. נגיעה להשתקה" else "התשובות מושתקות. נגיעה להפעלת הקול",
                     )
+                }
+                if (bubbles.size > 1) {
+                    TextButton(onClick = {
+                        mouth.stop()
+                        session = vm.newVoiceSession()
+                    }) { Text("שיחה חדשה") }
                 }
                 IconButton(onClick = onClose) { Icon(Icons.Default.Close, contentDescription = "סגירת העוזר") }
             }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MAX_HISTORY, MAX_LIST_LINES, MAX_SENTENCE, parseVoiceAnswer, validateVoiceRequest, voiceUserMessage } from "../src/voice";
+import { MAX_HISTORY, MAX_LIST_LINES, MAX_SENTENCE, isThinkingRejected, parseVoiceAnswer, validateVoiceRequest, voiceUserMessage, voiceWithGemini } from "../src/voice";
 
 describe("voice assistant: requests", () => {
   it("keeps the sentence, the list and the last exchanges", () => {
@@ -137,5 +137,40 @@ describe("voice assistant: the usual, the regulars and the sections", () => {
     const m = voiceUserMessage(r);
     expect(m).toContain("<usual>\nNot known yet.\n</usual>");
     expect(m).toContain("Nothing is about to run out.");
+  });
+});
+
+describe("voice assistant: a quick answer", () => {
+  const req = validateVoiceRequest({ householdId: "h1", sentence: "מה צריך לשקשוקה?" });
+  const answer = JSON.stringify({ ignored: false, reply: "הוספתי ביצים", end: false, actions: [] });
+
+  it("asks the model to think little, so a spoken answer does not time out", async () => {
+    const configs: unknown[] = [];
+    const ai = { models: { generateContent: async (p: { config: unknown }) => { configs.push(p.config); return { text: answer }; } } };
+    const r = await voiceWithGemini(ai as never, "m", req as never);
+    expect(r?.reply).toBe("הוספתי ביצים");
+    expect(configs).toHaveLength(1);
+    expect((configs[0] as { thinkingConfig?: { thinkingLevel?: string } }).thinkingConfig?.thinkingLevel).toBe("LOW");
+  });
+
+  it("asks again without the setting when the model refuses it", async () => {
+    const configs: Array<{ thinkingConfig?: unknown }> = [];
+    const ai = {
+      models: {
+        generateContent: async (p: { config: { thinkingConfig?: unknown } }) => {
+          configs.push(p.config);
+          if (p.config.thinkingConfig) throw new Error('{"error":{"code":400,"message":"Thinking level is not supported for this model.","status":"INVALID_ARGUMENT"}}');
+          return { text: answer };
+        },
+      },
+    };
+    const r = await voiceWithGemini(ai as never, "m", req as never);
+    expect(r?.reply).toBe("הוספתי ביצים");
+    expect(configs.map((c) => c.thinkingConfig != null)).toEqual([true, false]);
+  });
+
+  it("does not hide other errors", async () => {
+    expect(isThinkingRejected(new Error('{"code":503,"status":"UNAVAILABLE"}'))).toBe(false);
+    expect(isThinkingRejected(new Error("API key not valid"))).toBe(false);
   });
 });

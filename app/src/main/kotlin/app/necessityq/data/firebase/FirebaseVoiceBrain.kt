@@ -3,16 +3,23 @@ package app.necessityq.data.firebase
 import app.necessityq.domain.InterpretedItem
 import app.necessityq.domain.VoiceAction
 import app.necessityq.domain.VoiceBrain
+import app.necessityq.domain.VoiceBrainProblem
+import app.necessityq.domain.VoiceBrainUnavailable
 import app.necessityq.domain.VoiceExchange
 import app.necessityq.domain.VoiceState
 import app.necessityq.domain.VoiceTurn
 import com.google.firebase.functions.FirebaseFunctions
+import com.google.firebase.functions.FirebaseFunctionsException
+import com.google.firebase.functions.FirebaseFunctionsException.Code
+import java.io.IOException
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * The voice assistant's understanding of what the phone could not follow, through the `voiceAssistant` cloud function
- * (Gemini, see firebase/functions/src/voice.ts). Null when it could not ask: offline, too slow, or the daily limit.
+ * (Gemini, see firebase/functions/src/voice.ts). Throws [VoiceBrainUnavailable] with the reason when it could not ask
+ * (offline, too slow, the daily limit, not set up), so the assistant says what is wrong (#125).
  */
 class FirebaseVoiceBrain(private val functions: FirebaseFunctions) : VoiceBrain {
     override suspend fun understand(
@@ -47,7 +54,22 @@ class FirebaseVoiceBrain(private val functions: FirebaseFunctions) : VoiceBrain 
             put("history", history.map { mapOf("said" to it.said, "answer" to it.answer) })
             if (people > 0) put("people", people)
         }
-        val result = withTimeoutOrNull(TIMEOUT_MS) { functions.getHttpsCallable("voiceAssistant").call(args).await() } ?: return null
+        val callable = functions.getHttpsCallable("voiceAssistant").apply { setTimeout(TIMEOUT_MS, TimeUnit.MILLISECONDS) }
+        val result = try {
+            withTimeoutOrNull(TIMEOUT_MS) { callable.call(args).await() }
+                ?: throw VoiceBrainUnavailable(VoiceBrainProblem.SLOW)
+        } catch (e: VoiceBrainUnavailable) {
+            throw e
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val problem = problemOf(e)
+            // what is not the household's own state (offline, the limit) is a failure worth knowing about
+            if (problem == VoiceBrainProblem.FAILED || problem == VoiceBrainProblem.NOT_SET_UP) {
+                app.necessityq.platform.CrashReport.record(e)
+            }
+            throw VoiceBrainUnavailable(problem, e)
+        }
         val data = result.data as? Map<*, *> ?: return null
         val actions = (data["actions"] as? List<*>).orEmpty().mapNotNull { raw ->
             val a = raw as? Map<*, *> ?: return@mapNotNull null
@@ -92,7 +114,23 @@ class FirebaseVoiceBrain(private val functions: FirebaseFunctions) : VoiceBrain 
     }
 
     private companion object {
-        /** A spoken answer that takes longer than this is not a conversation any more. */
-        const val TIMEOUT_MS = 15_000L
+        /**
+         * A spoken answer that takes longer than this is not a conversation any more. Room for a cold start of the
+         * function and one retry on a busy model; 15 seconds was too short (#125).
+         */
+        const val TIMEOUT_MS = 30_000L
+
+        fun problemOf(e: Throwable): VoiceBrainProblem {
+            if (e is IOException || e.cause is IOException) return VoiceBrainProblem.OFFLINE
+            val code = (e as? FirebaseFunctionsException)?.code ?: return VoiceBrainProblem.FAILED
+            return when (code) {
+                Code.DEADLINE_EXCEEDED -> VoiceBrainProblem.SLOW
+                Code.RESOURCE_EXHAUSTED -> VoiceBrainProblem.LIMIT
+                Code.FAILED_PRECONDITION, Code.NOT_FOUND -> VoiceBrainProblem.NOT_SET_UP
+                Code.UNAUTHENTICATED -> VoiceBrainProblem.NOT_SIGNED_IN
+                Code.PERMISSION_DENIED -> VoiceBrainProblem.NOT_MEMBER
+                else -> VoiceBrainProblem.FAILED
+            }
+        }
     }
 }

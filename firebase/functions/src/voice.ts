@@ -9,7 +9,7 @@
  * itself (VoiceConversation), so the model can't touch anything the household could not do by hand.
  * Not cached: the answer depends on the list and the conversation. A household may ask a limited number of times a day.
  */
-import type { GoogleGenAI } from "@google/genai";
+import { type GoogleGenAI, ThinkingLevel } from "@google/genai";
 import { z } from "zod";
 import { CATEGORIES, InterpretedItem, UNITS, cleanItems } from "./interpret";
 
@@ -231,9 +231,18 @@ export function voiceUserMessage(req: VoiceRequest): string {
   return `${people}${mode}${recipes}\n\nWhat the household usually buys (the usual amount):\n<usual>\n${usual}\n</usual>\n\nAbout to run out by their rhythm:\n<due>\n${due}\n</due>\n\nThe shopping list now (section in braces):\n<list>\n${list}\n</list>\n\nThe conversation so far:\n<conversation>\n${history}\n</conversation>\n\nWhat they said now:\n<said>${req.sentence}</said>`;
 }
 
-/** Asks Gemini. Throws on API errors; null when nothing usable came back. */
+/** Is this the model refusing the thinking setting (a model that does not take it), rather than a real failure? */
+export function isThinkingRejected(e: unknown): boolean {
+  const text = e instanceof Error ? e.message : String(e);
+  return /thinking/i.test(text) && /INVALID_ARGUMENT|not supported|"code":\s*400/i.test(text);
+}
+
+/**
+ * Asks Gemini. Throws on API errors; null when nothing usable came back. A spoken conversation can't wait for long
+ * thinking: the model is asked to think little (LOW), and a model that refuses the setting is asked again without it.
+ */
 export async function voiceWithGemini(ai: GoogleGenAI, model: string, req: VoiceRequest): Promise<VoiceAnswer | null> {
-  const response = await ai.models.generateContent({
+  const ask = (quick: boolean) => ai.models.generateContent({
     model,
     contents: voiceUserMessage(req),
     config: {
@@ -241,7 +250,15 @@ export async function voiceWithGemini(ai: GoogleGenAI, model: string, req: Voice
       responseMimeType: "application/json",
       responseJsonSchema: VOICE_JSON_SCHEMA,
       temperature: 0.3,
+      ...(quick ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
     },
   });
+  let response;
+  try {
+    response = await ask(true);
+  } catch (e) {
+    if (!isThinkingRejected(e)) throw e;
+    response = await ask(false);
+  }
   return parseVoiceAnswer(response.text);
 }

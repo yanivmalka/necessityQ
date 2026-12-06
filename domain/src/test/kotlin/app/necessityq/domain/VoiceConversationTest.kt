@@ -167,6 +167,48 @@ class VoiceConversationTest {
         assertEquals(VoiceReplies.NOT_UNDERSTOOD, VoiceConversation("h", list, brain = null).respond("מה להכין לארוחת ערב?").text)
     }
 
+    /** A model that can't be reached (#125). */
+    private class DownBrain(private val problem: VoiceBrainProblem) : VoiceBrain {
+        override suspend fun understand(householdId: String, sentence: String, state: VoiceState, history: List<VoiceExchange>, people: Double): VoiceTurn? =
+            throw VoiceBrainUnavailable(problem)
+    }
+
+    @Test
+    fun `when the model can't be reached, the reason is said (#125)`() = runBlocking {
+        val talk = VoiceConversation("h", FakeList(), DownBrain(VoiceBrainProblem.SLOW))
+        val text = talk.respond("מה להכין לארוחת ערב?").text
+        assertTrue(text, text.contains(VoiceBrainProblem.SLOW.spoken))
+        // an error nobody expected is a failure too, not a crash
+        val broken = object : VoiceBrain {
+            override suspend fun understand(householdId: String, sentence: String, state: VoiceState, history: List<VoiceExchange>, people: Double): VoiceTurn? =
+                error("boom")
+        }
+        val failed = VoiceConversation("h", FakeList(), broken).respond("מה להכין לארוחת ערב?").text
+        assertTrue(failed, failed.contains(VoiceBrainProblem.FAILED.spoken))
+    }
+
+    @Test
+    fun `words the model could not read are asked about, not written on the list (#125)`() = runBlocking {
+        val list = FakeList()
+        val talk = VoiceConversation("h", list, DownBrain(VoiceBrainProblem.OFFLINE))
+        val reply = talk.respond("גלגלצ חלב")
+        assertTrue(reply.text, reply.text.contains("להוסיף כך?"))
+        assertTrue(list.open().isEmpty())
+        // a yes adds it as heard
+        talk.respond("כן")
+        assertEquals(1, list.open().size)
+    }
+
+    @Test
+    fun `a misheard add is still an add (#125)`() = runBlocking {
+        val list = FakeList()
+        val talk = VoiceConversation("h", list, DownBrain(VoiceBrainProblem.OFFLINE))
+        talk.respond("אוסף חלב")
+        assertEquals(listOf("חלב"), list.open())
+        talk.respond("תוסף לחם")
+        assertEquals(listOf("חלב", "לחם"), list.open())
+    }
+
     @Test
     fun `goodbye ends the conversation`() = runBlocking {
         val reply = VoiceConversation("h", FakeList(), brain = null).respond("זהו תודה")

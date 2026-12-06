@@ -166,13 +166,40 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     /**
-     * The voice assistant: a new conversation on the household's list ([app.necessityq.domain.VoiceConversation]).
+     * The voice assistant: a conversation on the household's list ([app.necessityq.domain.VoiceConversation]).
      * Its changes go through the same operations as touch ones; what it could not follow is asked of the model
      * ([AppContainer.voiceBrain]). Null when there is no household.
+     *
+     * The conversation and what was said in it are kept here, not in the window, so closing the
+     * assistant and opening it again goes on with the same conversation (#125); a new one starts after
+     * [VOICE_KEEP_MS] of quiet, in another household, or with [newVoiceSession].
      */
-    fun voiceConversation(): app.necessityq.domain.VoiceConversation? {
+    class VoiceSession(val householdId: String, val conversation: app.necessityq.domain.VoiceConversation) {
+        val bubbles = androidx.compose.runtime.mutableStateListOf<Bubble>()
+        var lastUsedMillis: Long = System.currentTimeMillis()
+    }
+
+    private var voiceSession: VoiceSession? = null
+
+    fun voiceSession(): VoiceSession? {
         val (hid, _, _) = ctx() ?: return null
-        return app.necessityq.domain.VoiceConversation(hid, voiceOps, container.voiceBrain) { container.service.householdPeople(hid) }
+        val now = System.currentTimeMillis()
+        voiceSession?.takeIf { it.householdId == hid && now - it.lastUsedMillis < VOICE_KEEP_MS }?.let {
+            it.lastUsedMillis = now
+            return it
+        }
+        return newVoiceSession(hid)
+    }
+
+    /** Forgets the conversation and starts a new one ("שיחה חדשה"). */
+    fun newVoiceSession(): VoiceSession? = ctx()?.let { (hid, _, _) -> newVoiceSession(hid) }
+
+    private fun newVoiceSession(hid: String): VoiceSession {
+        val conversation = app.necessityq.domain.VoiceConversation(hid, voiceOps, container.voiceBrain) { container.service.householdPeople(hid) }
+        return VoiceSession(hid, conversation).also {
+            it.bubbles += Bubble(mine = false, text = app.necessityq.domain.VoiceReplies.GREETING)
+            voiceSession = it
+        }
     }
 
     /**
@@ -181,6 +208,7 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
      */
     suspend fun voiceRespond(conversation: app.necessityq.domain.VoiceConversation, sentence: String): app.necessityq.domain.VoiceReply =
         viewModelScope.async {
+            voiceSession?.takeIf { it.conversation === conversation }?.lastUsedMillis = System.currentTimeMillis()
             runCatching { conversation.respond(sentence) }.getOrElse {
                 app.necessityq.platform.CrashReport.record(it)
                 app.necessityq.domain.VoiceReply("משהו השתבש, אפשר לנסות שוב.", canUndo = conversation.canUndo)
@@ -3113,6 +3141,8 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
 
     companion object {
         const val MAX_BRANCHES = 5
+        /** A voice conversation left this long is over: the next opening starts a new one. */
+        const val VOICE_KEEP_MS = 30 * 60 * 1000L
         /** The largest receipt file (a PDF) sent to be read: the server takes up to 6 MB (functions/src/receipt.ts). */
         const val MAX_RECEIPT_FILE_BYTES = 6_000_000
         /** Promotions and stock are checked every half hour (and on every opening). */
