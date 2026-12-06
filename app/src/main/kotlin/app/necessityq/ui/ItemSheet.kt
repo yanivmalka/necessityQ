@@ -172,6 +172,12 @@ fun ItemSheet(
     val productName = line?.name ?: stats?.identity?.name ?: itemName
     val productVariant = line?.variant ?: stats?.identity?.variant
     val features by vm.features.collectAsStateWithLifecycle()
+    // what it costs at the branch, and the exact product chosen for it (shown under the name, #129)
+    val priceInfo = rememberItemPriceInfo(vm, itemId, productName, productVariant)
+    val headerChosen = app.necessityq.domain.UnitPrices.chosenName(
+        priceInfo.takeIf { features.isOn(app.necessityq.domain.Feature.PRICES, mode) },
+        line?.displayName ?: itemName,
+    )
 
     // a full page (not a sheet): it closes only with the back arrow or the system back, never by scrolling
     SlidingPageDialog(pageWindow) {
@@ -189,13 +195,25 @@ fun ItemSheet(
                 // "נקנה" is a labelled button in the row below, away from the back arrow (no marking by mistake)
                 if (favorite) Icon(Icons.Default.Star, "מועדף", Modifier.size(20.dp), tint = NqPalette.FavoriteStar)
                 Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        line?.displayName ?: itemName,
-                        style = MaterialTheme.typography.titleLarge,
-                        maxLines = 2,
-                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false).padding(horizontal = 4.dp),
-                    )
+                    Column(Modifier.weight(1f, fill = false).padding(horizontal = 4.dp)) {
+                        Text(
+                            line?.displayName ?: itemName,
+                            style = MaterialTheme.typography.titleLarge,
+                            maxLines = 2,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        )
+                        // the exact product the household chose for it (#129)
+                        headerChosen?.let {
+                            Text(
+                                it,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                     if (line != null) {
                         IconButton(onClick = { editing = true }, modifier = Modifier.size(36.dp)) {
                             Icon(Icons.Default.Edit, contentDescription = "עריכת שם, כמות והערה", Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -307,7 +325,6 @@ fun ItemSheet(
                 }
             }
             // then: what it costs at the branch (the products themselves are in "מוצרים דומים", lower on the page)
-            val priceInfo = rememberItemPriceInfo(vm, itemId, productName, productVariant)
             // "בחירת מוצר מדויק": one tap on the price card opens the products in a sheet
             var pickerOpen by remember(itemId) { mutableStateOf(false) }
             // prices are opt-in ("מחירים על האריחים וסכום משוער"): with the feature off the page shows no price at all
@@ -850,8 +867,9 @@ private fun BranchPriceSection(vm: AppViewModel, itemId: String, info: app.neces
             when {
                 !loaded.containsKey(branch.id) -> "המחירים של הסופר נטענים…"
                 info == null -> "לא נמצאו מוצרים מתאימים בסופר"
+                // the chosen product first: it always has a price (#129)
+                info.preferred != null && basic != null -> "${app.necessityq.domain.PriceData.formatPrice(basic.low)} ${basic.per} · ${info.preferred!!.name}"
                 basic == null -> "במשקל · ${info.candidates.size} מוצרים"
-                info.preferred != null -> "${app.necessityq.domain.PriceData.formatPrice(basic.low)} ${basic.per} · ${info.preferred!!.name}"
                 else -> "${app.necessityq.domain.PriceData.formatRange(basic.low, basic.high)} ${basic.per} · ${info.candidates.size} מוצרים"
             },
             style = MaterialTheme.typography.bodyMedium,
