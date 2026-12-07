@@ -214,6 +214,13 @@ private fun Root(vm: AppViewModel) {
     val systemMessages = remember { SystemMessagesState() }
     LaunchedEffect(Unit) { vm.messages.collect { systemMessages.show(it) } }
     LaunchedEffect(Unit) { vm.undo.collect { event -> systemMessages.show(event.text, event.undo, event.label) } }
+    // the home-screen widget follows the list while the app is open (ListWidget)
+    val widgetContext = LocalContext.current
+    LaunchedEffect(Unit) {
+        vm.snapshot.collect { snap ->
+            if (snap != null) app.necessityq.platform.ListWidget.publish(widgetContext, app.necessityq.domain.ListWidgetText.of(snap.lines))
+        }
+    }
 
     // notifications (Android 13+) — asked in context (a second member, the first "חסר" or tag), once per run
     val notifPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }

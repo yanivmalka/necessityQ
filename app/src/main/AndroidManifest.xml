@@ -69,6 +69,19 @@
             </intent-filter>
         </activity>
 
+        <!-- the home-screen widget: what is left on the list (ListWidget) -->
+        <receiver
+            android:name=".platform.ListWidget"
+            android:exported="false"
+            android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_list_info" />
+        </receiver>
+
         <!-- the phone stayed in a watched supermarket (StoreVisits) -->
         <receiver
             android:name=".platform.StoreVisitReceiver"
