@@ -1,5 +1,7 @@
 package app.necessityq.ui
 
+import androidx.compose.ui.draw.rotate
+import androidx.compose.animation.animateContentSize
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.background
@@ -113,7 +115,8 @@ fun AccountScreen(vm: AppViewModel, account: Account, modifier: Modifier = Modif
     else Text("גרסה זו פועלת במצב מכשיר יחיד, ללא חשבון.")
     PermissionsCard()
     if (vm.supportsAccounts) PrivacyCard(vm, account)
-    SampleDataCard(vm)
+    // trying the app with sample data, and starting the history over: rarely needed, so out of the way
+    MoreSettings("עוד", "נתוני דוגמה ואיפוס ההיסטוריה") { SampleDataCard(vm) }
     if (vm.canRunQuickChecks(account)) QuickChecksCard(vm)
     // "הדגמת התחלה": only for the accounts in FirstRunDemo
     if (vm.canReplayFirstRun(account)) {
@@ -344,21 +347,6 @@ private fun ListSettings(vm: AppViewModel) {
             }
         }
     }
-    SettingsCard("נגיעה בפריט", "מה קורה כשנוגעים בפריט ברשימה.") {
-        app.necessityq.platform.TapMode.entries.forEach { mode ->
-            Row(
-                Modifier.fillMaxWidth().clickable { vm.setDisplay(current.copy(tapMode = mode)) },
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                RadioButton(selected = current.tapMode == mode, onClick = { vm.setDisplay(current.copy(tapMode = mode)) })
-                Column {
-                    Text(mode.label)
-                    Text(mode.hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-        }
-    }
-
     // what each tile shows, per stage: the stage is chosen with the same switch as on the list
     var tileMode by rememberSaveable { mutableStateOf(ListMode.PLAN) }
     var editing by remember { mutableStateOf<ListMode?>(null) }
@@ -379,12 +367,30 @@ private fun ListSettings(vm: AppViewModel) {
         )
     }
 
+    // what most households change first stays in view; the rest waits behind "עוד הגדרות" (ROADMAP 0.6:
+    // a clear place for everything, without everything at once)
+    MoreSettings("עוד הגדרות לרשימה", "נגיעה בפריט, החלקה, וסדר הרשימה") {
+    SettingsCard("נגיעה בפריט", "מה קורה כשנוגעים בפריט ברשימה.") {
+        app.necessityq.platform.TapMode.entries.forEach { mode ->
+            Row(
+                Modifier.fillMaxWidth().clickable { vm.setDisplay(current.copy(tapMode = mode)) },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RadioButton(selected = current.tapMode == mode, onClick = { vm.setDisplay(current.copy(tapMode = mode)) })
+                Column {
+                    Text(mode.label)
+                    Text(mode.hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+    }
+
     SwipeSettings(vm, current, features)
 
     SettingsCard("סדר הרשימה") {
         OptionRow("מוצרי קירור והקפאה בסוף הרשימה", current.chilledLast) { vm.setDisplay(current.copy(chilledLast = it)) }
     }
-
+    }
 }
 
 /**
@@ -461,7 +467,9 @@ private fun LookSettings(vm: AppViewModel) {
             AppIconPicker(vm)
         }
     }
-    SettingsCard("סדר הלשוניות") { TabOrderSettings(vm) }
+    MoreSettings("עוד הגדרות למראה", "סדר הלשוניות, ובאיזו לשונית האפליקציה נפתחת") {
+        SettingsCard("סדר הלשוניות") { TabOrderSettings(vm) }
+    }
 }
 
 /**
@@ -783,6 +791,33 @@ private fun SettingsCard(title: String, hint: String? = null, content: @Composab
         }
         Spacer(Modifier.height(4.dp))
         content()
+    }
+}
+
+/**
+ * Settings that are not needed every day, folded under one line ("עוד הגדרות…", with what is inside), so a page shows
+ * what most people look for and nothing more until asked. The choice is remembered while the page is open.
+ */
+@Composable
+internal fun MoreSettings(title: String, inside: String, content: @Composable () -> Unit) {
+    var open by rememberSaveable(title) { mutableStateOf(false) }
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.animateContentSize()) {
+        Row(
+            Modifier.fillMaxWidth().clip(NqShapes.Panel).clickable { open = !open }
+                .background(MaterialTheme.colorScheme.surfaceVariant).padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(title, fontWeight = FontWeight.SemiBold)
+                Text(inside, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Icon(
+                Icons.Default.ExpandMore,
+                contentDescription = if (open) "הסתרה" else "הצגה",
+                modifier = Modifier.rotate(if (open) 180f else 0f),
+            )
+        }
+        if (open) content()
     }
 }
 

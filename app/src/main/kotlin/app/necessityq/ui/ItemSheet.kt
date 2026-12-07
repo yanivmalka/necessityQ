@@ -330,16 +330,26 @@ fun ItemSheet(
             // prices are opt-in ("מחירים על האריחים וסכום משוער"): with the feature off the page shows no price at all
             if (features.isOn(app.necessityq.domain.Feature.PRICES, mode)) {
                 BranchPriceSection(vm, itemId = itemId, info = priceInfo, onPick = { pickerOpen = true })
-                // the chosen product at every followed branch, like a stock ticker
-                BranchQuotesStrip(vm, chosen = priceInfo?.preferred)
-                // what a receipt showed the household paid for it last
-                PaidPriceLine(vm, itemId)
             }
             // promotions on it at the followed branches: where and how much (the gift on its tile)
             if (features.isOn(app.necessityq.domain.Feature.PROMOS, mode)) ItemPromotions(vm, itemId)
-            // how it compares with the household's other branches, from the gap chosen in the settings
-            if (features.isOn(app.necessityq.domain.Feature.BRANCH_COMPARE, mode)) {
-                BranchComparisonTile(vm, itemId = itemId, name = productName, variant = productVariant, info = priceInfo)
+            // the comparisons fold under one line: the page opens on the price here, and the rest is a tap away
+            // (ROADMAP 0.6: a clear place for everything, without everything at once)
+            val pricesOn = features.isOn(app.necessityq.domain.Feature.PRICES, mode)
+            val compareOn = features.isOn(app.necessityq.domain.Feature.BRANCH_COMPARE, mode)
+            if (pricesOn || compareOn) {
+                MoreSettings("המחיר בסופרים האחרים", "השוואה לסופרים שלך, ומה ששילמתם בפעם הקודמת") {
+                    if (pricesOn) {
+                        // the chosen product at every followed branch, like a stock ticker
+                        BranchQuotesStrip(vm, chosen = priceInfo?.preferred)
+                        // what a receipt showed the household paid for it last
+                        PaidPriceLine(vm, itemId)
+                    }
+                    // how it compares with the household's other branches, from the gap chosen in the settings
+                    if (compareOn) {
+                        BranchComparisonTile(vm, itemId = itemId, name = productName, variant = productVariant, info = priceInfo)
+                    }
+                }
             }
 
             HorizontalDivider()
