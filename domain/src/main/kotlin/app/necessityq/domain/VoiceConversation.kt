@@ -129,6 +129,8 @@ data class VoiceReply(
     val open: VoiceScreen? = null,
     /** Nothing to say: what was heard was not said to the assistant, so it keeps listening. */
     val quiet: Boolean = false,
+    /** How the assistant answers from now on ("תדבר לאט יותר"): the screen changes it before [text] is said. */
+    val voice: VoiceChange? = null,
 )
 
 /**
@@ -230,6 +232,12 @@ class VoiceConversation(
             VoiceCommand.Help -> return VoiceReply(VoiceReplies.HELP)
             VoiceCommand.Undo -> return undo()
             VoiceCommand.ReadList -> return VoiceReply(VoiceReplies.list(ops.lines(), ops.shopping()))
+            VoiceCommand.Count -> return VoiceReply(VoiceReplies.count(ops.lines()))
+            is VoiceCommand.Voice -> {
+                // a word about the voice does not answer the question asked before it: that question still waits
+                pending = asked
+                return VoiceReply(VoiceReplies.voice(command.change), voice = command.change)
+            }
             is VoiceCommand.ReadSection -> return VoiceReply(VoiceReplies.section(command.category, ops.lines()))
             is VoiceCommand.Add -> if (command.entries.any { VoiceCommands.usualOf(it) != null }) return addUsual(command)
             is VoiceCommand.Has -> {
@@ -255,6 +263,9 @@ class VoiceConversation(
             is VoiceCommand.Add -> command.entries.any { QuickAddIntent.needsReading(it, ops.known()) }
             is VoiceCommand.Bought -> VoiceCommands.resolve(command.names, ops.lines().filter { it.status == LineStatus.NEEDED }).notFound.isNotEmpty()
             is VoiceCommand.Remove -> VoiceCommands.resolve(command.names, ops.lines().filter { it.status != LineStatus.REMOVED }).notFound.isNotEmpty()
+            // "נגמר ה..." with words that are no product the house knows, and not on the list: the model reads them
+            is VoiceCommand.Missing -> VoiceCommands.resolve(command.names, ops.lines().filter { it.status != LineStatus.REMOVED }).notFound
+                .any { QuickAddIntent.needsReading(it, ops.known()) }
             else -> false
         }
         if (unclear && model != null && !VoiceCommands.isTalk(sentence)) ask(model, sentence)?.let { return apply(it) }
@@ -676,13 +687,40 @@ object VoiceReplies {
     const val DONE = "בוצע."
     const val HELP = "אפשר להגיד למשל: תוסיף חלב ושני לחמים, קניתי עגבניות, תמחק בננות, נגמר החלב, " +
         "תשנה את החלב ל-2, תוסיף ביצים כרגיל, יש ביצים ברשימה, מה ברשימה, מה נשאר בירקות, מה צריך לשקשוקה, תוסיף את המתכון של עוגה, " +
-        "תוסיף את הקבועים, יוצאים לקנות, סיימתי לקנות, תפתח את המחירים, או תבטל. כדי לסיים, להגיד זהו."
+        "תוסיף את הקבועים, כמה נשאר, יוצאים לקנות, סיימתי לקנות, תפתח את המחירים, תדבר לאט יותר, או תבטל. כדי לסיים, להגיד זהו."
     const val SHOPPING = "עברתי למצב קנייה. בהצלחה!"
     const val ALREADY_SHOPPING = "כבר במצב קנייה."
     const val NOT_SHOPPING = "עוד לא התחלנו קנייה. כדי להתחיל, להגיד יוצאים לקנות."
     const val NOTHING_BOUGHT = "אין ברשימה פריטים שנקנו."
     const val EMPTY = "הרשימה כבר ריקה."
     const val NOTHING_DUE = "לא מצאתי מוצרים שעומדים להיגמר עד הקנייה הבאה."
+
+    /** "כמה נשאר?": the lines still to buy, and their names when there are few. */
+    fun count(lines: List<ListLine>): String {
+        val needed = lines.filter { it.status == LineStatus.NEEDED }
+        return when {
+            needed.isEmpty() && lines.any { it.status == LineStatus.BOUGHT } -> "לא נשאר כלום. הכול נקנה."
+            needed.isEmpty() -> "הרשימה ריקה."
+            needed.size == 1 -> "נשאר פריט אחד: ${needed.single().displayName}."
+            needed.size <= 3 -> "נשארו ${needed.size} פריטים: ${HebrewText.nameList(needed.map { it.displayName }, 3)}."
+            else -> "נשארו ${needed.size} פריטים ברשימה."
+        }
+    }
+
+    /** The answer to a change in how the assistant speaks. */
+    fun voice(change: VoiceChange): String = when (change) {
+        VoiceChange.QUIET -> "בסדר, מעכשיו התשובות בכתב בלבד. כדי לשמוע אותן שוב, להגיד תדבר."
+        VoiceChange.ALOUD -> "בסדר, אני עונה בקול."
+        VoiceChange.SLOWER -> "בסדר, אדבר לאט יותר."
+        VoiceChange.FASTER -> "בסדר, אדבר מהר יותר."
+    }
+
+    /** After a change of pace: the new pace, or that it is already the slowest or the fastest. */
+    fun paced(before: AssistantSpeed, after: AssistantSpeed): String = when {
+        after == before && after == AssistantSpeed.entries.first() -> "זה כבר הקצב הכי איטי שלי."
+        after == before -> "זה כבר הקצב הכי מהיר שלי."
+        else -> "בסדר, מעכשיו בקצב ${after.label}."
+    }
 
     fun opening(screen: VoiceScreen) = "עוברים ל${screen.spoken}."
     fun quantity(name: String, q: Quantity) = "עדכנתי: $name, ${Quantity.formatNumber(q.amount)} ${spokenUnit(q)}."

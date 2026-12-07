@@ -111,6 +111,40 @@ class VoiceConversationTest {
     }
 
     @Test
+    fun `how many are left`() = runBlocking {
+        val list = FakeList("חלב", "לחם", "ביצים", "עגבניות")
+        val talk = VoiceConversation("h", list, brain = null)
+        assertEquals("נשארו 4 פריטים ברשימה.", talk.respond("כמה נשאר?").text)
+        talk.respond("קניתי חלב ולחם")
+        assertEquals("נשארו 2 פריטים: ביצים ועגבניות.", talk.respond("כמה נשאר לקנות?").text)
+        talk.respond("קניתי ביצים ועגבניות")
+        assertEquals("לא נשאר כלום. הכול נקנה.", talk.respond("כמה נשאר?").text)
+    }
+
+    @Test
+    fun `a word about the voice changes it, and the question asked before still waits`() = runBlocking {
+        val list = FakeList()
+        val talk = VoiceConversation("h", list, brain = null)
+        talk.respond("יש חלב ברשימה?")
+        val slower = talk.respond("תדבר יותר לאט")
+        assertEquals(VoiceChange.SLOWER, slower.voice)
+        assertEquals(VoiceReplies.voice(VoiceChange.SLOWER), slower.text)
+        assertEquals(listOf<String>(), list.open())
+        talk.respond("כן")
+        assertEquals(listOf("חלב"), list.open())
+        assertEquals(VoiceChange.QUIET, talk.respond("תשתוק").voice)
+    }
+
+    @Test
+    fun `the pace steps and stops at its ends`() {
+        assertEquals(AssistantSpeed.SLOW, AssistantSpeed.CALM.slower())
+        assertEquals(AssistantSpeed.SLOW, AssistantSpeed.SLOW.slower())
+        assertEquals(AssistantSpeed.FAST, AssistantSpeed.FAST.faster())
+        assertEquals("זה כבר הקצב הכי איטי שלי.", VoiceReplies.paced(AssistantSpeed.SLOW, AssistantSpeed.SLOW))
+        assertEquals("בסדר, מעכשיו בקצב רגיל.", VoiceReplies.paced(AssistantSpeed.CALM, AssistantSpeed.NORMAL))
+    }
+
+    @Test
     fun `bought and it`() = runBlocking {
         val list = FakeList("חלב", "לחם", "עגבניות")
         val talk = VoiceConversation("h", list, brain = null)

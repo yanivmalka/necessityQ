@@ -12,6 +12,7 @@ package app.necessityq.domain
  *  - "2 קוטג' 5%" (no verb)       → [Add], as if typed in the quick-add box
  *  - "מה ברשימה?"                  → [ReadList];  "יש חלב ברשימה?" → [Has]
  *  - "תבטל" → [Undo], "זהו" → [End], "מה אפשר להגיד?" → [Help], "כן" / "לא" → [Yes] / [No]
+ *  - "כמה נשאר?" → [Count];  "תדבר לאט יותר", "תשתוק" → [Voice]
  *
  * Acting in the app: "תשנה את החלב ל-3" → [SetQuantity], "תסמן חלב כמועדף" → [Favorite], "יוצאים לקנות" →
  * [StartShopping], "סיימתי לקנות" → [FinishShopping], "תנקה את מה שנקנה" → [ClearBought], "תמחק את כל הרשימה" →
@@ -31,6 +32,10 @@ sealed interface VoiceCommand {
     data object ReadList : VoiceCommand
     /** "מה נשאר בירקות?", "מה צריך מהמקרר?": the open lines of one section of the supermarket. */
     data class ReadSection(val category: Category) : VoiceCommand
+    /** "כמה נשאר לקנות?": how many lines are left, without reading them all. */
+    data object Count : VoiceCommand
+    /** "תדבר לאט יותר", "תשתוק", "תענה בקול": how the assistant answers, not the list. */
+    data class Voice(val change: VoiceChange) : VoiceCommand
     /** "יש חלב ברשימה?": are these on the list. */
     data class Has(val names: List<String>) : VoiceCommand
     data object Undo : VoiceCommand
@@ -52,6 +57,9 @@ sealed interface VoiceCommand {
     data class Open(val screen: VoiceScreen) : VoiceCommand
 }
 
+/** A change in how the assistant answers: in writing only, aloud again, or at a slower or faster pace. */
+enum class VoiceChange { QUIET, ALOUD, SLOWER, FASTER }
+
 /** The screens the assistant can open. */
 enum class VoiceScreen(val spoken: String) {
     LIST("הרשימה"), MENU("התפריט"), PRICES("המחירים"), HOME("הבית"), HISTORY("ההיסטוריה"),
@@ -64,6 +72,10 @@ object VoiceCommands {
     private val verbs: Map<String, Kind> = buildMap {
         for (w in listOf("תוסיף", "תוסיפי", "הוסף", "הוסיפי", "תכניס", "תכניסי", "הכנס", "תרשום", "תרשמי", "רשום", "צריך", "צריכה", "לקנות", "קנה"))
             put(HebrewText.matchKey(w), Kind.ADD)
+        // bringing and buying, and the plural "we need" ("תביא חלב", "תקנה לחם", "אנחנו צריכים ביצים")
+        for (w in listOf("תביא", "תביאי", "תביאו", "הבא", "הביאי", "תקנה", "תקני", "תקנו", "קח", "קחי", "תיקח", "תקח", "תקחי", "לקחת",
+            "צריכים", "צריכות", "נצטרך", "חייבים", "תזמין", "תזמיני"))
+            put(HebrewText.matchKey(w), Kind.ADD)
         // the plural, and how speech recognition often hears "תוסיף" ("אוסף חלב", "תוסף חלב"), so the verb is not
         // taken for part of the product's name (#125)
         for (w in listOf("תוסיפו", "הוסיפו", "תכניסו", "תרשמו", "תשים", "תשימי", "תשימו", "שים", "אוסיף", "נוסיף", "אוסף", "תוסף"))
@@ -72,7 +84,7 @@ object VoiceCommands {
             put(HebrewText.matchKey(w), Kind.BOUGHT)
         for (w in listOf("תמחק", "תמחקי", "מחק", "מחקי", "תסיר", "תסירי", "הסר", "הסירי", "תוריד", "תורידי", "הורד", "הורידי"))
             put(HebrewText.matchKey(w), Kind.REMOVE)
-        for (w in listOf("נגמר", "נגמרה", "נגמרו", "חסר", "חסרה", "חסרים", "אזל", "אזלה", "אזלו"))
+        for (w in listOf("נגמר", "נגמרה", "נגמרו", "חסר", "חסרה", "חסרים", "אזל", "אזלה", "אזלו", "אין"))
             put(HebrewText.matchKey(w), Kind.MISSING)
     }
 
@@ -93,20 +105,50 @@ object VoiceCommands {
     private val whole: Map<String, VoiceCommand> = buildMap {
         for (w in listOf("תבטל", "תבטלי", "בטל", "בטלי", "ביטול", "תחזיר", "תחזירי", "טעות", "טעיתי", "לא נכון", "תבטל את זה", "תבטלי את זה", "בטל את זה", "תבטל את האחרון", "תחזיר את זה", "תחזירי את זה"))
             put(HebrewText.matchKey(w), VoiceCommand.Undo)
-        for (w in listOf("זהו", "זה הכל", "זה הכול", "זהו זה", "סיימתי", "סיימנו", "תודה", "תודה רבה", "זהו תודה", "ביי", "להתראות", "די", "יאללה ביי", "זה מספיק", "אין עוד", "לא תודה", "זהו זה תודה"))
+        for (w in listOf("זהו", "זה הכל", "זה הכול", "זהו זה", "סיימתי", "סיימנו", "תודה", "תודה רבה", "זהו תודה", "ביי", "להתראות", "די", "יאללה ביי", "זה מספיק", "אין עוד", "לא תודה", "זהו זה תודה",
+            "זהו להיום", "זה הכל להיום", "זה הכול להיום", "זהו בינתיים", "זה הכל בינתיים", "זה הכול בינתיים", "סיימנו להיום",
+            "לא תודה זהו", "זהו לא תודה", "יופי תודה", "מצוין תודה", "אחלה תודה", "תודה יופי", "תודה זה הכל", "תודה זה הכול",
+            "אפשר לסגור", "תסגור", "תסגרי", "סגור", "לסגור", "תסגור את העוזר", "תסגרי את העוזר", "שלום", "יאללה להתראות", "לילה טוב"))
             put(HebrewText.matchKey(w), VoiceCommand.End)
         for (w in listOf("עזרה", "הצילו", "מה אפשר להגיד", "מה אפשר לעשות", "מה אתה יודע לעשות", "מה את יודעת לעשות", "איך זה עובד", "מה אני יכול להגיד", "מה אני יכולה להגיד"))
             put(HebrewText.matchKey(w), VoiceCommand.Help)
-        for (w in listOf("כן", "כן כן", "כן בבקשה", "בטח", "בטח בבקשה", "נכון", "אוקיי", "אוקי", "בסדר", "יאללה", "סבבה", "כן תוסיף", "כן תוסיפי", "למה לא"))
+        for (w in listOf("כן", "כן כן", "כן בבקשה", "בטח", "בטח בבקשה", "נכון", "אוקיי", "אוקי", "בסדר", "יאללה", "סבבה", "כן תוסיף", "כן תוסיפי", "למה לא",
+            "כן בטח", "בטח שכן", "כן כן כן", "כמובן", "ודאי", "בוודאי", "בהחלט", "נכון מאוד", "קדימה", "אחלה", "מצוין", "יופי",
+            "כן תוסיף את זה", "כן תוסיפי את זה", "כן תעשה את זה", "כן תעשי את זה", "תעשה את זה", "תעשי את זה", "כן תמחק", "כן תמחקי",
+            "כן תסיים", "כן תסיימי", "כן בבקשה תוסיף", "כן בבקשה תוסיפי"))
             put(HebrewText.matchKey(w), VoiceCommand.Yes)
-        for (w in listOf("לא", "לא לא", "לא צריך", "עזוב", "עזבי", "לא תוסיף", "לא תוסיפי", "אל תוסיף", "אל תוסיפי", "לא עכשיו"))
+        for (w in listOf("לא", "לא לא", "לא צריך", "עזוב", "עזבי", "לא תוסיף", "לא תוסיפי", "אל תוסיף", "אל תוסיפי", "לא עכשיו",
+            "אין צורך", "לא משנה", "שכח מזה", "תשכח מזה", "תשכחי מזה", "עזוב את זה", "עזבי את זה", "לא רוצה", "ממש לא", "בכלל לא",
+            "אל תעשה את זה", "אל תעשי את זה", "אל תמחק", "אל תמחקי", "לא תמחק", "לא תמחקי", "לא לא תודה"))
             put(HebrewText.matchKey(w), VoiceCommand.No)
         for (w in listOf(
             "מה ברשימה", "מה יש ברשימה", "מה יש ברשימת הקניות", "מה ברשימת הקניות", "מה צריך לקנות", "מה צריך", "מה עוד צריך",
             "מה נשאר", "מה נשאר לקנות", "מה חסר", "מה חסר לנו", "מה חסר בבית", "מה אני צריך לקנות", "מה אני צריכה לקנות",
             "תקריא את הרשימה", "תקריאי את הרשימה", "תקרא את הרשימה", "תקראי את הרשימה", "תגיד מה ברשימה", "תגידי מה ברשימה",
             "מה יש לנו ברשימה", "מה רשום", "מה רשום ברשימה", "רשימה", "הרשימה", "מה נשאר ברשימה",
+            "מה עוד נשאר", "מה נשאר עוד", "מה עוד חסר", "מה עוד יש ברשימה", "מה עוד צריך לקנות", "תקריא לי את הרשימה",
+            "תקריאי לי את הרשימה", "מה כתוב ברשימה", "מה רשמנו", "מה רשמנו עד עכשיו", "מה יש עד עכשיו",
         )) put(HebrewText.matchKey(w), VoiceCommand.ReadList)
+        for (w in listOf(
+            "כמה נשאר", "כמה נשאר לקנות", "כמה עוד נשאר", "כמה פריטים יש ברשימה", "כמה פריטים ברשימה", "כמה פריטים נשארו",
+            "כמה פריטים נשאר", "כמה דברים נשארו", "כמה דברים נשאר", "כמה דברים יש ברשימה", "כמה מוצרים ברשימה", "כמה מוצרים יש ברשימה",
+            "כמה מוצרים נשארו", "כמה עוד צריך לקנות", "כמה זה ברשימה", "כמה יש ברשימה",
+        )) put(HebrewText.matchKey(w), VoiceCommand.Count)
+        for (w in listOf(
+            "תשתוק", "תשתקי", "שקט", "תהיה בשקט", "תהיי בשקט", "תפסיק לדבר", "תפסיקי לדבר", "די לדבר", "בלי קול", "בלי לדבר",
+            "רק בכתב", "תענה בכתב", "תעני בכתב", "תענה רק בכתב", "תעני רק בכתב", "בלי להקריא", "אל תדבר", "אל תדברי",
+        )) put(HebrewText.matchKey(w), VoiceCommand.Voice(VoiceChange.QUIET))
+        for (w in listOf(
+            "תדבר", "תדברי", "תענה בקול", "תעני בקול", "תחזור לדבר", "תחזרי לדבר", "עם קול", "תקריא בקול", "תקריאי בקול", "תדבר איתי", "תדברי איתי",
+        )) put(HebrewText.matchKey(w), VoiceCommand.Voice(VoiceChange.ALOUD))
+        for (w in listOf(
+            "תדבר לאט", "תדברי לאט", "תדבר יותר לאט", "תדברי יותר לאט", "תדבר לאט יותר", "תדברי לאט יותר", "לאט יותר", "יותר לאט",
+            "תאט", "תאטי", "לאט", "לאט לאט", "לאט בבקשה", "יותר לאט בבקשה", "מהר מדי", "אתה מדבר מהר", "את מדברת מהר",
+        )) put(HebrewText.matchKey(w), VoiceCommand.Voice(VoiceChange.SLOWER))
+        for (w in listOf(
+            "תדבר מהר", "תדברי מהר", "תדבר יותר מהר", "תדברי יותר מהר", "תדבר מהר יותר", "תדברי מהר יותר", "מהר יותר", "יותר מהר",
+            "תאיץ", "תאיצי", "תזרז", "תזרזי", "לאט מדי", "אתה מדבר לאט", "את מדברת לאט",
+        )) put(HebrewText.matchKey(w), VoiceCommand.Voice(VoiceChange.FASTER))
         for (w in listOf(
             "יוצאים לקנות", "יוצא לקנות", "יוצאת לקנות", "אני יוצא לקנות", "אני יוצאת לקנות", "מתחילים לקנות", "מתחילים קנייה",
             "מצב קנייה", "תעבור למצב קנייה", "תעברי למצב קנייה", "אני בסופר", "אנחנו בסופר", "הגעתי לסופר", "הגענו לסופר", "התחלת קנייה",
@@ -135,7 +177,7 @@ object VoiceCommands {
     }
 
     private val openVerbs: Set<String> = listOf(
-        "תפתח", "תפתחי", "פתח", "פתחי", "תראה", "תראי", "תעבור", "תעברי", "עבור", "לך", "תלך", "תלכי", "תיכנס", "תכנס", "תכנסי", "תקפוץ", "תקפצי",
+        "תפתח", "תפתחי", "פתח", "פתחי", "תראה", "תראי", "תעבור", "תעברי", "עבור", "לך", "תלך", "תלכי", "תיכנס", "תכנס", "תכנסי", "תקפוץ", "תקפצי", "תחזור", "תחזרי", "חזור", "חזרי",
     ).map(HebrewText::matchKey).toSet()
 
     /** Words that name a screen, without ל / ה before them. */
@@ -157,7 +199,7 @@ object VoiceCommands {
         return screenWords.firstOrNull { (w, _) -> texts.any { text -> text == w || text.startsWith("$w ") || text.endsWith(" $w") } }?.second
     }
 
-    private val quantityVerbs: Set<String> = listOf("תשנה", "תשני", "שנה", "שני", "תעדכן", "תעדכני", "עדכן", "עדכני", "תתקן", "תתקני").map(HebrewText::matchKey).toSet()
+    private val quantityVerbs: Set<String> = listOf("תשנה", "תשני", "שנה", "שני", "תעדכן", "תעדכני", "עדכן", "עדכני", "תתקן", "תתקני", "תגדיל", "תגדילי", "תקטין", "תקטיני", "תעלה", "תעלי").map(HebrewText::matchKey).toSet()
     private val favoriteWords: Set<String> = listOf("מועדף", "כמועדף", "למועדפים", "מועדפים", "במועדפים", "המועדפים").map(HebrewText::matchKey).toSet()
     private val recipeWords: Set<String> = listOf("מתכון", "המתכון", "מתכונים", "המצרכים", "מצרכים", "המרכיבים", "מרכיבים").map(HebrewText::matchKey).toSet()
 
@@ -256,10 +298,14 @@ object VoiceCommands {
         if (first in questionWords && verbs.keys.none { k -> tokens.take(3).any { HebrewText.matchKey(it) == k } }) return null
         if (asked && first !in askHas && tokens.size > 4) return null
 
+        // "אל תשכח חלב", "לא לשכוח לחם": a reminder to buy
+        val words = forgetNot.firstOrNull { f -> tokens.size > f.size && tokens.take(f.size).map(HebrewText::matchKey) == f }
+            ?.let { f -> listOf("תוסיף") + tokens.drop(f.size) } ?: tokens
         // the verb may follow "אני" / "בבקשה" ("אני צריך חלב", "בבקשה תוסיף חלב"); the first verb found decides
-        val verbIndex = tokens.take(4).indexOfFirst { verbs.containsKey(HebrewText.matchKey(it)) }
-        var kind = if (verbIndex >= 0) verbs.getValue(HebrewText.matchKey(tokens[verbIndex])) else Kind.ADD
-        var rest = if (verbIndex >= 0) tokens.drop(verbIndex + 1) else tokens
+        val verbIndex = words.take(4).indexOfFirst { verbs.containsKey(HebrewText.matchKey(it)) }
+        var kind = if (verbIndex >= 0) verbs.getValue(HebrewText.matchKey(words[verbIndex])) else Kind.ADD
+        // "צריך לקנות חלב", "תוסיף לקנות": a second verb of the same kind is part of the asking, not of the product
+        var rest = if (verbIndex >= 0) words.drop(verbIndex + 1).dropWhile { verbs[HebrewText.matchKey(it)] == kind || HebrewText.matchKey(it) in fillers } else words
 
         // "וגם לחם", "ועגבניות" after "קניתי חלב": also bought
         if (verbIndex < 0) {
@@ -279,6 +325,8 @@ object VoiceCommands {
 
         val parts = resolvePronouns(split(rest.filterNot { HebrewText.matchKey(it) in fillers }), previous)
         if (parts.isEmpty()) return null
+        // "אין חלב" is missing milk, but "אין לי מושג" names no product: only known products are read so
+        if (verbIndex >= 0 && HebrewText.matchKey(words[verbIndex]) == NONE && parts.any { QuickAddIntent.needsReading(it, emptyList()) }) return null
         return when (kind) {
             Kind.ADD -> VoiceCommand.Add(parts)
             Kind.BOUGHT -> VoiceCommand.Bought(parts)
@@ -294,6 +342,11 @@ object VoiceCommands {
         if (words.isEmpty() || !words.all { it in pronouns }) return parts
         return namesOf(previous)
     }
+
+    /** Openings that ask not to forget something, which is asking to add it. */
+    private val forgetNot: List<List<String>> = listOf(
+        "אל תשכח", "אל תשכחי", "אל תשכחו", "לא לשכוח", "שלא נשכח", "שלא תשכח", "שלא תשכחי", "אסור לשכוח",
+    ).map { w -> w.split(' ').map(HebrewText::matchKey) }
 
     private val polite: Set<String> = listOf("בבקשה", "תודה", "אז", "טוב", "אוקיי", "אוקי", "רגע", "יופי").map(HebrewText::matchKey).toSet() + hesitations
 
@@ -374,6 +427,7 @@ object VoiceCommands {
     private val sectionFillers: Set<String> = listOf(
         "נשאר", "נשארו", "צריך", "יש", "עוד", "לנו", "לי", "לקנות", "ברשימה", "מהרשימה", "את", "של", "רשום", "רשומים",
         "במחלקת", "מחלקת", "במחלקה", "המחלקה", "מחלקה", "באזור", "אזור", "בקטע", "של", "חסר", "חסרים",
+        "אני", "אנחנו", "צריכה", "צריכים", "עוד",
     ).map(HebrewText::matchKey).toSet()
 
     /** The section [words] ask about ("בירקות", "מהמקרר", "במחלקת החלב"), or null when they name products. */
@@ -416,18 +470,21 @@ object VoiceCommands {
 
     /**
      * Splits what is named at commas, "ועוד", and a joining ו: "חלב ושני לחמים" → "חלב", "שני לחמים". A word
-     * beginning with ו is cut only when what is left is a number or a known word ("וגבינה", "ו3"), so "וניל" stays.
+     * beginning with ו is cut only when what is left is a number or a known word ("וגבינה", "ו3", "והביצים"), so
+     * "וניל" stays. Names said one after another with no word between them, as speech recognition writes them
+     * ("חלב לחם ביצים"), are cut where each is a product of the catalogue ([byProducts]).
      */
     private fun split(words: List<String>): List<String> {
         val parts = mutableListOf<MutableList<String>>(mutableListOf())
         words.forEachIndexed { i, raw ->
             var word = raw
-            if (word.endsWith(",")) { word = word.dropLast(1); parts.last().add(word); parts.add(mutableListOf()); return@forEachIndexed }
+            val comma = word.endsWith(",")
+            if (comma) word = word.dropLast(1)
             if (HebrewText.matchKey(word) == "ועוד") { parts.add(mutableListOf()); return@forEachIndexed }
             if (i > 0 && word.length >= 2 && word.startsWith("ו")) {
                 val stripped = word.drop(1)
                 val key = HebrewText.matchKey(stripped)
-                if (parts.last().isNotEmpty() && (key.firstOrNull()?.isDigit() == true || QuickEntryParser.wordNumbers.containsKey(key) || vocabulary.isWord(key))) {
+                if (parts.last().isNotEmpty() && (key.firstOrNull()?.isDigit() == true || QuickEntryParser.wordNumbers.containsKey(key) || vocabulary.isWord(key) || withoutArticle(key) != null)) {
                     parts.add(mutableListOf())
                     word = stripped
                 }
@@ -436,9 +493,60 @@ object VoiceCommands {
             if (word.length > 3 && word.startsWith("ה") && !vocabulary.isWord(HebrewText.matchKey(word)) && vocabulary.isWord(HebrewText.matchKey(word.drop(1)))) {
                 word = word.drop(1)
             }
-            parts.last().add(word)
+            if (word.isNotEmpty()) parts.last().add(word)
+            if (comma) parts.add(mutableListOf())
         }
-        return parts.map { it.joinToString(" ").trim() }.filter { it.isNotBlank() }
+        return parts.map { it.joinToString(" ").trim() }.filter { it.isNotBlank() }.flatMap(::byProducts)
+    }
+
+    /** [key] without ה when that is a known word and [key] is not ("הביצים" → "ביצים"); else null. */
+    private fun withoutArticle(key: String): String? =
+        if (key.length > 3 && key.startsWith("ה") && !vocabulary.isWord(key) && vocabulary.isWord(key.drop(1))) key.drop(1) else null
+
+    /** "אין": missing, when what follows is a product. */
+    private val NONE = HebrewText.matchKey("אין")
+
+    /** Words that are a product ("לבן", the dairy) but after another product describe it ("קמח לבן"). */
+    private val describing: Set<String> = listOf(
+        "לבן", "לבנה", "לבנים", "לבנות", "שחור", "שחורה", "שחורים", "אדום", "אדומה", "אדומים", "ירוק", "ירוקה", "ירוקים",
+        "צהוב", "צהובה", "צהובים", "כתום", "כתומה", "מלא", "מלאה", "מלאים", "מתוק", "מתוקה", "חריף", "חריפה", "טרי", "טרייה",
+        "טריים", "קפוא", "קפואה", "קפואים", "מעושן", "מעושנת", "מתובל", "מתובלת", "קלוי", "קלויה", "קלויים", "טבעי", "טבעית",
+        "דל", "רגיל", "רגילה", "גדול", "גדולה", "גדולים", "קטן", "קטנה", "קטנים", "שלם", "שלמה", "טחון", "טחונה", "פרוס", "פרוסה",
+    ).map(HebrewText::matchKey).toSet()
+
+    /** The longest run of words read as one product. */
+    private const val LONGEST_NAME = 4
+
+    /**
+     * [part] cut into the catalogue products it names one after another ("חלב לחם ביצים" → three), longest names
+     * first ("גבינה צהובה ביצים" → "גבינה צהובה", "ביצים"). Kept whole when it is a product by itself, holds an
+     * amount, or any of its words is not part of a product ("לחם מלא", "חלב סויה"): then it is one name.
+     */
+    private fun byProducts(part: String): List<String> {
+        val words = part.split(' ').filter { it.isNotBlank() }
+        if (words.size < 2 || Catalog.lookup(part) != null) return listOf(part)
+        if (words.any { w -> HebrewText.matchKey(w).let { it.firstOrNull()?.isDigit() == true || QuickEntryParser.wordNumbers.containsKey(it) } }) return listOf(part)
+        fun known(run: List<String>, first: Boolean): Boolean {
+            val key = HebrewText.matchKey(run.joinToString(" "))
+            // "קמח לבן", "יין אדום": a word that describes the product before it is not a product of its own there
+            if (!first && run.size == 1 && key in describing) return false
+            return Catalog.lookup(key) != null || (run.first().startsWith("ה") && Catalog.lookup(key.drop(1)) != null)
+        }
+        // the cut with the fewest products, so a longer name wins over its words ("שמן זית" over "שמן", "זית")
+        val best = arrayOfNulls<List<Int>>(words.size + 1)
+        best[0] = emptyList()
+        for (end in 1..words.size) {
+            for (len in 1..minOf(LONGEST_NAME, end)) {
+                val before = best[end - len] ?: continue
+                if (!known(words.subList(end - len, end), first = end - len == 0)) continue
+                val cut = before + end
+                if (best[end] == null || cut.size < best[end]!!.size) best[end] = cut
+            }
+        }
+        val cuts = best[words.size] ?: return listOf(part)
+        if (cuts.size < 2) return listOf(part)
+        var from = 0
+        return cuts.map { to -> words.subList(from, to).joinToString(" ").also { from = to } }
     }
 
     /** Result of finding the lines [names] mean: the lines found, and the names that matched none. */

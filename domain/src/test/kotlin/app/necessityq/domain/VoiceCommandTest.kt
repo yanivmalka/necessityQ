@@ -156,4 +156,64 @@ class VoiceCommandTest {
         assertEquals(VoiceCommand.WeekList, VoiceCommands.parse("מה שאנחנו קונים כל שבוע"))
         assertEquals(false, VoiceCommands.isTalk("תוסיף את מה שאנחנו קונים כל שבוע"))
     }
+
+    @Test
+    fun `everyday ways of asking to add`() {
+        for (said in listOf("תביא חלב", "תקנה חלב", "קח חלב", "אנחנו צריכים חלב", "אל תשכח חלב", "לא לשכוח חלב"))
+            assertEquals(said, VoiceCommand.Add(listOf("חלב")), VoiceCommands.parse(said))
+        // the second verb is part of the asking, not of the product
+        assertEquals(VoiceCommand.Add(listOf("חלב", "לחם")), VoiceCommands.parse("צריך לקנות חלב ולחם"))
+    }
+
+    @Test
+    fun `there is no is missing, but only for a product`() {
+        assertEquals(VoiceCommand.Missing(listOf("חלב")), VoiceCommands.parse("אין חלב"))
+        assertEquals(VoiceCommand.Missing(listOf("חלב")), VoiceCommands.parse("אין לנו חלב בבית"))
+        assertNull(VoiceCommands.parse("אין לי מושג"))
+        assertEquals(VoiceCommand.No, VoiceCommands.parse("אין צורך"))
+    }
+
+    @Test
+    fun `products said one after another without a word between them`() {
+        assertEquals(VoiceCommand.Add(listOf("חלב", "לחם", "ביצים")), VoiceCommands.parse("תוסיף חלב לחם ביצים"))
+        assertEquals(VoiceCommand.Add(listOf("שמן זית", "מלח", "פלפל שחור")), VoiceCommands.parse("שמן זית מלח פלפל שחור"))
+        assertEquals(VoiceCommand.Add(listOf("ביצים", "גבינה לבנה")), VoiceCommands.parse("ביצים גבינה לבנה"))
+        // one product, whose second word describes it or is no product at all
+        for (one in listOf("גבינה צהובה", "קמח לבן", "לחם מלא", "חלב סויה", "פלפל אדום", "סוכר וניל"))
+            assertEquals(one, VoiceCommand.Add(listOf(one)), VoiceCommands.parse("תוסיף $one"))
+        // an amount keeps the words together: the quick-add reading takes them
+        assertEquals(VoiceCommand.Add(listOf("חלב 3% לחם")), VoiceCommands.parse("חלב 3% לחם"))
+        // the article and a comma, mixed
+        assertEquals(VoiceCommand.Remove(listOf("חלב", "לחם", "ביצים")), VoiceCommands.parse("תמחק את החלב, הלחם והביצים"))
+    }
+
+    @Test
+    fun `endings, yes and no, said in more ways`() {
+        for (said in listOf("זהו להיום", "אפשר לסגור", "תסגור", "לא תודה זהו", "יופי תודה", "זהו בינתיים"))
+            assertEquals(said, VoiceCommand.End, VoiceCommands.parse(said))
+        for (said in listOf("כן בטח", "כן תוסיף את זה", "בהחלט", "אחלה"))
+            assertEquals(said, VoiceCommand.Yes, VoiceCommands.parse(said))
+        for (said in listOf("שכח מזה", "לא משנה", "עזוב את זה", "אל תמחק"))
+            assertEquals(said, VoiceCommand.No, VoiceCommands.parse(said))
+    }
+
+    @Test
+    fun `how many are left, a section, a screen and an amount`() {
+        assertEquals(VoiceCommand.Count, VoiceCommands.parse("כמה נשאר לקנות?"))
+        assertEquals(VoiceCommand.Count, VoiceCommands.parse("כמה פריטים יש ברשימה"))
+        assertEquals(VoiceCommand.ReadList, VoiceCommands.parse("מה עוד נשאר?"))
+        assertEquals(VoiceCommand.ReadSection(Category.PRODUCE), VoiceCommands.parse("מה אני צריך מהירקות?"))
+        assertEquals(VoiceCommand.Open(VoiceScreen.LIST), VoiceCommands.parse("תחזור לרשימה"))
+        assertEquals(VoiceCommand.SetQuantity("חלב", "3"), VoiceCommands.parse("תגדיל את החלב ל-3"))
+    }
+
+    @Test
+    fun `how the assistant speaks`() {
+        assertEquals(VoiceCommand.Voice(VoiceChange.SLOWER), VoiceCommands.parse("תדבר יותר לאט"))
+        assertEquals(VoiceCommand.Voice(VoiceChange.SLOWER), VoiceCommands.parse("לאט בבקשה"))
+        assertEquals(VoiceCommand.Voice(VoiceChange.FASTER), VoiceCommands.parse("תדברי מהר יותר"))
+        assertEquals(VoiceCommand.Voice(VoiceChange.QUIET), VoiceCommands.parse("תשתוק"))
+        assertEquals(VoiceCommand.Voice(VoiceChange.QUIET), VoiceCommands.parse("תענה רק בכתב"))
+        assertEquals(VoiceCommand.Voice(VoiceChange.ALOUD), VoiceCommands.parse("תחזור לדבר"))
+    }
 }
