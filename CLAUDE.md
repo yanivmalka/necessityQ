@@ -25,3 +25,16 @@
 
 ## סביבת ענן
 - בסשן ענן אין גישה ל-`dl.google.com`, ולכן אי אפשר לקמפל את מודול האפליקציה. את בדיקות `domain` אפשר להריץ (JDK 17), וה-APK נבנה ב-Actions.
+
+## Git identity
+
+All commits in this repository must be authored and committed as:
+
+    Yaniv Malka <178382401+yanivmalka@users.noreply.github.com>
+
+Before the first commit in any session, run:
+
+    git config user.name "Yaniv Malka"
+    git config user.email "178382401+yanivmalka@users.noreply.github.com"
+
+Never use `yaniv@users.noreply.github.com` (it belongs to an unrelated GitHub user) or placeholder emails such as `you@example.com`.
