@@ -168,6 +168,8 @@ class MainActivity : ComponentActivity() {
         app.necessityq.platform.MentionAlerter.appVisible = true
         // Android often keeps the app in memory, so "opening" it is usually a return to the foreground
         vm.onForeground()
+        // the supermarkets watched while the app is closed: registered again (a permission may have changed)
+        vm.storeFencesTick.value++
     }
 
     override fun onStop() {

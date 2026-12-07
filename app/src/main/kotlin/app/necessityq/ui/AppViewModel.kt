@@ -1766,6 +1766,34 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
+    /** Bumped when the app comes to the front: the supermarket circles are registered again (Android may have dropped them). */
+    val storeFencesTick = MutableStateFlow(0)
+
+    private data class FenceInputs(
+        val branches: List<app.necessityq.domain.PriceBranch>,
+        val followed: List<String>,
+        val position: Pair<Double, Double>?,
+        val tick: Int,
+    )
+
+    init {
+        // the supermarkets watched while the app is closed (StoreVisits): the followed ones and the nearest, chosen
+        // again when they change or the phone has moved; nothing without the background-location permission
+        viewModelScope.launch {
+            combine(priceBranches, selectedPriceBranches, userPosition, storeFencesTick) { all, followed, pos, tick ->
+                // a rounded position (about 5 km): small moves don't re-register
+                val rounded = pos?.let { (kotlin.math.round(it.first * 20) / 20) to (kotlin.math.round(it.second * 20) / 20) }
+                FenceInputs(all, followed, rounded, tick)
+            }
+                .distinctUntilChanged()
+                .mapLatest { f -> app.necessityq.domain.StoreFences.choose(f.branches, f.followed, f.position?.first, f.position?.second) }
+                .flowOn(kotlinx.coroutines.Dispatchers.Default)
+                .collect { fences ->
+                    runCatching { app.necessityq.platform.StoreVisits.register(container.appContext, fences) }
+                }
+        }
+    }
+
     /** Loads the prices of a branch the user walked into (not one the household follows) for this visit. */
     private fun visitBranch(branch: app.necessityq.domain.PriceBranch) {
         // the copy on the device (or the server's current one) at once
