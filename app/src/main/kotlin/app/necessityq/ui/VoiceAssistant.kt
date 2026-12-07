@@ -15,12 +15,13 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -34,10 +35,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
@@ -55,12 +54,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import app.necessityq.domain.VoiceChange
 import app.necessityq.domain.VoiceChatLog
 import app.necessityq.domain.VoiceHearing
+import app.necessityq.domain.VoiceReplies
 import app.necessityq.ui.icons.Icons
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
@@ -279,10 +282,24 @@ fun VoiceAssistantSheet(vm: AppViewModel, systemDialog: Boolean, onClose: () -> 
         canUndo = reply.canUndo
         // said to someone else in the room: nothing to answer, it goes on listening
         if (reply.quiet) return false
-        bubbles += Bubble(mine = false, text = reply.text)
+        // "תדבר לאט יותר", "תשתוק": the voice changes before the answer is said, and the answer tells the new pace
+        var text = reply.text
+        when (reply.voice) {
+            VoiceChange.QUIET -> { speaks = false; vm.voiceAssistantSpeaks = false; mouth.stop() }
+            VoiceChange.ALOUD -> { speaks = true; vm.voiceAssistantSpeaks = true }
+            VoiceChange.SLOWER, VoiceChange.FASTER -> {
+                val before = speed
+                speed = if (reply.voice == VoiceChange.SLOWER) speed.slower() else speed.faster()
+                vm.voiceAssistantSpeed = speed
+                mouth.setRate(speed.rate)
+                text = VoiceReplies.paced(before, speed)
+            }
+            null -> Unit
+        }
+        bubbles += Bubble(mine = false, text = text)
         if (speaks) {
             phase = Phase.SPEAKING
-            if (!mouth.canSpeak()) mute = true else mouth.say(reply.text)
+            if (!mouth.canSpeak()) mute = true else mouth.say(text)
         }
         if (reply.end) {
             delay(400)
@@ -443,38 +460,64 @@ fun VoiceAssistantSheet(vm: AppViewModel, systemDialog: Boolean, onClose: () -> 
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth(),
             )
-            Box(Modifier.fillMaxWidth().padding(top = 12.dp), contentAlignment = Alignment.Center) {
-                // the microphone swells with the voice it hears
-                val swell by animateFloatAsState(
-                    if (phase == Phase.LISTENING) 1f + (level.coerceIn(0f, 10f) / 10f) * 0.25f else 1f,
-                    label = "voice-level",
-                )
-                FilledIconButton(
-                    onClick = {
-                        when (phase) {
-                            Phase.PAUSED -> wake.trySend(Unit)
-                            Phase.LISTENING -> if (inApp) ear.stop()
-                            Phase.SPEAKING -> mouth.stop()
-                            Phase.THINKING -> Unit
+            Box(Modifier.fillMaxWidth().padding(top = 4.dp), contentAlignment = Alignment.Center) {
+                // the 3D orb is the assistant's face and its button: it turns while listening, spins while thinking,
+                // pulses while speaking, and swells with the voice it hears; the small badge says what a tap does
+                Box(
+                    Modifier
+                        .size(136.dp)
+                        .clip(CircleShape)
+                        .clickable(
+                            role = Role.Button,
+                            onClickLabel = when (phase) {
+                                Phase.LISTENING -> "סיום המשפט"
+                                Phase.SPEAKING -> "עצירת התשובה"
+                                else -> "דיבור עם העוזר"
+                            },
+                        ) {
+                            when (phase) {
+                                Phase.PAUSED -> wake.trySend(Unit)
+                                Phase.LISTENING -> if (inApp) ear.stop()
+                                Phase.SPEAKING -> mouth.stop()
+                                Phase.THINKING -> Unit
+                            }
+                            Unit
                         }
-                        Unit
-                    },
-                    modifier = Modifier.size(72.dp).scale(swell),
-                    shape = CircleShape,
-                    colors = IconButtonDefaults.filledIconButtonColors(
-                        containerColor = if (phase == Phase.LISTENING) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.primaryContainer,
-                        contentColor = if (phase == Phase.LISTENING) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
-                    ),
-                ) {
-                    Icon(
-                        if (phase == Phase.SPEAKING) Icons.Default.Stop else Icons.Default.Mic,
-                        contentDescription = when (phase) {
-                            Phase.LISTENING -> "סיום המשפט"
-                            Phase.SPEAKING -> "עצירת התשובה"
-                            else -> "דיבור עם העוזר"
+                        .semantics {
+                            contentDescription = when (phase) {
+                                Phase.LISTENING -> "העוזר מקשיב"
+                                Phase.THINKING -> "העוזר חושב"
+                                Phase.SPEAKING -> "העוזר עונה"
+                                Phase.PAUSED -> "העוזר ממתין"
+                            }
                         },
-                        modifier = Modifier.size(32.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    VoiceOrb(
+                        mood = when (phase) {
+                            Phase.LISTENING -> OrbMood.LISTENING
+                            Phase.THINKING -> OrbMood.THINKING
+                            Phase.SPEAKING -> OrbMood.SPEAKING
+                            Phase.PAUSED -> OrbMood.RESTING
+                        },
+                        level = level,
+                        modifier = Modifier.fillMaxSize(),
                     )
+                    Box(
+                        Modifier
+                            .align(Alignment.BottomCenter)
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(if (phase == Phase.LISTENING) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.primaryContainer),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            if (phase == Phase.SPEAKING) Icons.Default.Stop else Icons.Default.Mic,
+                            contentDescription = null,
+                            tint = if (phase == Phase.LISTENING) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
                 }
             }
             if (canUndo) {

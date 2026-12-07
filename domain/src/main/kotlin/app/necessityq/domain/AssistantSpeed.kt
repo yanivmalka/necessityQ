@@ -15,6 +15,12 @@ enum class AssistantSpeed(val rate: Float, val label: String) {
     /** The next speed, back to the slowest after the fastest. */
     fun next(): AssistantSpeed = entries[(ordinal + 1) % entries.size]
 
+    /** One step slower ("תדבר לאט יותר"); the slowest stays. */
+    fun slower(): AssistantSpeed = entries[(ordinal - 1).coerceAtLeast(0)]
+
+    /** One step faster ("תדבר מהר יותר"); the fastest stays. */
+    fun faster(): AssistantSpeed = entries[(ordinal + 1).coerceAtMost(entries.size - 1)]
+
     companion object {
         /** A calm pace: answers are short sentences heard while doing something else. */
         val DEFAULT = CALM
