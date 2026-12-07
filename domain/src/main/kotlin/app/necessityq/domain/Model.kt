@@ -120,6 +120,10 @@ data class Purchase(
      * family profiles, or bought before this was recorded). Lets the amount follow a household that grows or shrinks.
      */
     val householdPeople: Double? = null,
+    /** Shekels paid for [quantity], as a receipt printed it ([ReceiptImport]); null when unknown. */
+    val paid: Double? = null,
+    /** The supermarket the receipt names ("רמי לוי"), with [paid]; null when unknown. */
+    val paidStore: String? = null,
 ) {
     val identity: ItemIdentity get() = ItemIdentity(name, variant, category)
 

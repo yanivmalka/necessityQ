@@ -125,7 +125,9 @@ object ShoppingPlanner {
      * ([homeBranchId]) has to earn [threshold]: going elsewhere needs a saving of at least [threshold], a split over
      * two other stores at least twice it, a split between the regular store and one more at least once. With
      * [maxStores] 1 the list is not split. A branch's whole-basket promotions ([basket]: branch id → promotions, see
-     * [PromoOffers.basket]) take their discount off a stop that reaches their minimum. Null when nothing can be compared.
+     * [PromoOffers.basket]) take their discount off a stop that reaches their minimum. [paid] (line id → shekels, from
+     * the household's receipts) estimates the lines no branch prices in the whole-list totals ([TripPlan.baskets]).
+     * Null when nothing can be compared.
      */
     fun plan(
         lines: List<ListLine>,
@@ -134,6 +136,7 @@ object ShoppingPlanner {
         threshold: Double,
         maxStores: Int,
         basket: Map<String, List<Promotion>> = emptyMap(),
+        paid: Map<String, Double> = emptyMap(),
     ): TripPlan? {
         val open = lines.filter { it.status == LineStatus.NEEDED }.distinctBy { it.itemId }
         val branches = quotes.keys.toList()
@@ -219,7 +222,7 @@ object ShoppingPlanner {
             compared = common.size,
             open = open.size,
             notCompared = open.filter { l -> common.none { it.id == l.id } }.map { it.displayName },
-            baskets = BasketComparison.byBranch(open.map { it.id }, quotes),
+            baskets = BasketComparison.byBranch(open.map { it.id }, quotes, paid),
         )
     }
 

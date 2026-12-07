@@ -9,12 +9,16 @@ data class BranchBasket(val branchId: String, val priced: Int, val missing: Int,
 }
 
 object BasketComparison {
-    /** [quotes]: branch id → line id → cost (see [ShoppingPlanner.plan]); every branch, cheapest estimate first. */
-    fun byBranch(lineIds: List<String>, quotes: Map<String, Map<String, LineQuote>>): List<BranchBasket> {
+    /**
+     * [quotes]: branch id → line id → cost (see [ShoppingPlanner.plan]); every branch, cheapest estimate first. [paid]:
+     * line id → what the household paid for it last (from a receipt, [PaidPrices.fillMissing]), the estimate of a line
+     * that no branch prices.
+     */
+    fun byBranch(lineIds: List<String>, quotes: Map<String, Map<String, LineQuote>>, paid: Map<String, Double> = emptyMap()): List<BranchBasket> {
         val lines = lineIds.distinct()
         if (lines.isEmpty() || quotes.isEmpty()) return emptyList()
         val typical = lines.associateWith { id ->
-            quotes.values.mapNotNull { it[id]?.cost }.sorted().let { if (it.isEmpty()) null else it[it.size / 2] }
+            quotes.values.mapNotNull { it[id]?.cost }.sorted().let { if (it.isEmpty()) paid[id] else it[it.size / 2] }
         }
         return quotes.map { (branch, q) ->
             val priced = lines.filter { q[it] != null }

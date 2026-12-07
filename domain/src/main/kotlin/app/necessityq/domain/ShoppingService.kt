@@ -471,10 +471,16 @@ class ShoppingService(
      * Records the [chosen] products of a photographed receipt as purchases on the receipt's day ([ReceiptImport]), so
      * the rhythm and the usual amounts learn from them. Idempotent: the same receipt twice records once. Returns how many.
      */
-    suspend fun importReceipt(householdId: String, userId: String, reading: ReceiptReading, chosen: List<ReceiptItem>): Int {
+    suspend fun importReceipt(householdId: String, userId: String, reading: ReceiptReading, chosen: List<ReceiptItem>): ReceiptImported {
         val purchases = ReceiptImport.purchases(reading, chosen, userId, clock.nowMillis(), householdPeople(householdId))
-        purchases.forEach { repository.addPurchase(householdId, it) }
-        return purchases.size
+        // what the receipt shows was bought is checked off the list too, with the receipt's purchase (one record, not two)
+        val onList = ReceiptImport.linesBought(purchases, repository.lines(householdId).first())
+        purchases.forEach { p ->
+            val line = onList[p.itemId]
+            if (line != null) repository.checkOff(householdId, line.id, p.copy(lineId = line.id))
+            else repository.addPurchase(householdId, p)
+        }
+        return ReceiptImported(recorded = purchases.size, checkedOff = onList.size)
     }
 
     suspend fun deletePurchase(householdId: String, purchase: Purchase) =

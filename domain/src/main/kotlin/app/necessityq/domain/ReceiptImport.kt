@@ -65,6 +65,9 @@ object ReceiptLinks {
     }
 }
 
+/** What a confirmed receipt did: purchases [recorded], of which [checkedOff] were lines on the list. */
+data class ReceiptImported(val recorded: Int, val checkedOff: Int)
+
 /** A product from a receipt, as the household sees it before it joins the purchase history. */
 data class ReceiptItem(
     val identity: ItemIdentity,
@@ -180,8 +183,27 @@ object ReceiptImport {
                 boughtBy = userId,
                 lineId = null,
                 householdPeople = householdPeople?.takeIf { it > 0 },
+                paid = item.price?.takeIf { it > 0 },
+                paidStore = reading.store?.trim()?.takeIf { it.isNotEmpty() },
             )
         }
+    }
+
+    /**
+     * The list lines the receipt shows were bought: a line still needed whose item is one of the [purchases], added
+     * by the end of the receipt's day (a line added after the receipt is a new need, not this shopping). One line per
+     * item: the oldest. Item id → line.
+     */
+    fun linesBought(purchases: List<Purchase>, lines: List<ListLine>, zone: ZoneId = ZoneId.of("Asia/Jerusalem")): Map<String, ListLine> {
+        val out = LinkedHashMap<String, ListLine>()
+        for (p in purchases) {
+            val endOfDay = java.time.Instant.ofEpochMilli(p.boughtAtMillis).atZone(zone).toLocalDate()
+                .plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+            lines.filter { it.itemId == p.itemId && it.status == LineStatus.NEEDED && it.addedAtMillis < endOfDay }
+                .minByOrNull { it.addedAtMillis }
+                ?.let { out[p.itemId] = it }
+        }
+        return out
     }
 
     const val PURCHASE_PREFIX = "p_rcpt_"

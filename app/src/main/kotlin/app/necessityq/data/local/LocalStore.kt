@@ -46,6 +46,9 @@ internal data class PurchaseDto(
     val boughtBy: String, val lineId: String? = null,
     /** How many people the household was (see [Purchase.householdPeople]). */
     val people: Double? = null,
+    /** Shekels paid, and where, from a receipt (see [Purchase.paid]). */
+    val paid: Double? = null,
+    val paidStore: String? = null,
 )
 
 @Serializable
@@ -137,6 +140,7 @@ private fun ListLine.toDto() = LineDto(
 
 private fun Purchase.toDto() = PurchaseDto(
     id, itemId, name, variant, category.name, quantity?.toDto(), boughtAtMillis, boughtBy, lineId, householdPeople,
+    paid, paidStore,
 )
 
 private fun StateDto.toDomain(): LocalState = LocalState(
@@ -158,7 +162,7 @@ private fun StateDto.toDomain(): LocalState = LocalState(
         d.id to Purchase(
             id = d.id, itemId = d.itemId, name = d.name, variant = d.variant, category = category(d.category),
             quantity = d.quantity?.toDomain(), boughtAtMillis = d.boughtAt, boughtBy = d.boughtBy, lineId = d.lineId,
-            householdPeople = d.people,
+            householdPeople = d.people, paid = d.paid, paidStore = d.paidStore,
         )
     },
     suppressions = suppressions.mapValues { (itemId, until) ->

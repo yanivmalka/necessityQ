@@ -545,8 +545,16 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
         _receipt.value = null
         val (hid, uid, _) = ctx() ?: return
         launchSafe {
-            val n = container.service.importReceipt(hid, uid, result.reading, kept)
-            _messages.tryEmit(if (n == 1) "נרשם מוצר אחד מהקבלה" else "נרשמו $n מוצרים מהקבלה, והרשימה לומדת מהם")
+            val done = container.service.importReceipt(hid, uid, result.reading, kept)
+            val n = done.recorded
+            val recorded = if (n == 1) "נרשם מוצר אחד מהקבלה" else "נרשמו $n מוצרים מהקבלה"
+            _messages.tryEmit(
+                when (done.checkedOff) {
+                    0 -> if (n == 1) recorded else "$recorded, והרשימה לומדת מהם"
+                    1 -> "$recorded, ופריט אחד ברשימה סומן כנקנה"
+                    else -> "$recorded, ו-${done.checkedOff} פריטים ברשימה סומנו כנקנו"
+                },
+            )
         }
     }
 
@@ -2081,7 +2089,10 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
                 val basket = infos.keys.associateWith { id ->
                     app.necessityq.domain.PromoOffers.basket(promos[id], now, settings.includeMembers)
                 }
-                app.necessityq.domain.ShoppingPlanner.plan(lines, quotes, home, settings.threshold.toDouble(), settings.maxStores, basket)
+                // a line no branch prices is estimated from what a receipt showed the household paid for it
+                val priced = quotes.values.flatMap { it.keys }.toSet()
+                val paid = app.necessityq.domain.PaidPrices.fillMissing(lines, priced, purchases.value, System.currentTimeMillis())
+                app.necessityq.domain.ShoppingPlanner.plan(lines, quotes, home, settings.threshold.toDouble(), settings.maxStores, basket, paid)
             }
             .flowOn(kotlinx.coroutines.Dispatchers.Default)
             .catch { emit(null) }
