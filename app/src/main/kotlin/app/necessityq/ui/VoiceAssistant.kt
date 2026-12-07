@@ -17,6 +17,16 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.BottomSheetDefaults
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -367,122 +377,47 @@ fun VoiceAssistantSheet(vm: AppViewModel, systemDialog: Boolean, onClose: () -> 
         if (last >= 0) listState.animateScrollToItem(last)
     }
 
+    // a tap on the cart or the microphone: go on, end the sentence, or stop the answer
+    val tap: () -> Unit = {
+        when (phase) {
+            Phase.PAUSED -> wake.trySend(Unit)
+            Phase.LISTENING -> if (inApp) ear.stop()
+            Phase.SPEAKING -> mouth.stop()
+            Phase.THINKING -> Unit
+        }
+        Unit
+    }
+    val tapLabel = when (phase) {
+        Phase.LISTENING -> "סיום המשפט"
+        Phase.SPEAKING -> "עצירת התשובה"
+        else -> "דיבור עם העוזר"
+    }
+
+    // the sheet fills the screen: the 3D cart in the upper part, over the dimmed app, and the conversation below
     ModalBottomSheet(
         onDismissRequest = onClose,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = MaterialTheme.colorScheme.surface,
+        shape = RectangleShape,
+        containerColor = Color.Transparent,
+        tonalElevation = 0.dp,
+        dragHandle = null,
     ) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("עוזר קולי", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-                if (speaks) {
-                    TextButton(onClick = {
-                        speed = speed.next()
-                        vm.voiceAssistantSpeed = speed
-                        mouth.setRate(speed.rate)
-                    }) { Text("קצב: ${speed.label}") }
-                }
-                IconButton(onClick = {
-                    speaks = !speaks
-                    vm.voiceAssistantSpeaks = speaks
-                    if (!speaks) mouth.stop()
-                }) {
-                    Icon(
-                        if (speaks) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
-                        contentDescription = if (speaks) "התשובות נאמרות בקול. נגיעה להשתקה" else "התשובות מושתקות. נגיעה להפעלת הקול",
-                    )
-                }
-                Box {
-                    IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, contentDescription = "עוד פעולות") }
-                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                        DropdownMenuItem(
-                            text = { Text("שיחה חדשה") },
-                            onClick = {
-                                menu = false
-                                mouth.stop()
-                                session = vm.newVoiceSession()
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("מחיקת השיחה") },
-                            leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null) },
-                            onClick = {
-                                menu = false
-                                confirmClear = true
-                            },
-                        )
-                    }
-                }
-                IconButton(onClick = onClose) { Icon(Icons.Default.Close, contentDescription = "סגירת העוזר") }
-            }
-            if (speaks && mute) {
-                Text(
-                    "אין במכשיר קול בעברית, ולכן התשובות מוצגות בכתב. אפשר להוסיף קול בהגדרות הטלפון: המרת טקסט לדיבור.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 160.dp, max = 360.dp).padding(vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+        Column(Modifier.fillMaxWidth().fillMaxHeight()) {
+            BoxWithConstraints(
+                Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    // a tap beside the cart closes, as a tap outside a sheet does
+                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClickLabel = "סגירת העוזר", onClick = onClose),
+                contentAlignment = Alignment.Center,
             ) {
-                itemsIndexed(bubbles) { i, b ->
-                    // the chat by day: "היום", "אתמול", "יום שלישי", "3.12"
-                    if (VoiceChatLog.newDay(bubbles.getOrNull(i - 1)?.at, b.at, zone)) {
-                        Column {
-                            Text(
-                                VoiceChatLog.dayLabel(b.at, System.currentTimeMillis(), zone),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                            )
-                            VoiceBubble(b.text, b.mine, faded = false)
-                        }
-                    } else {
-                        VoiceBubble(b.text, b.mine, faded = false)
-                    }
-                }
-                if (partial.isNotBlank()) item { VoiceBubble(partial, mine = true, faded = true) }
-            }
-
-            Text(
-                when (phase) {
-                    Phase.LISTENING -> "מקשיב. אפשר לומר מוצר אחרי מוצר"
-                    Phase.THINKING -> "רק רגע…"
-                    Phase.SPEAKING -> "נגיעה במיקרופון עוצרת את התשובה"
-                    Phase.PAUSED -> "נגיעה במיקרופון כדי להמשיך. \"זהו\" מסיים"
-                },
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Box(Modifier.fillMaxWidth().padding(top = 4.dp), contentAlignment = Alignment.Center) {
-                // the 3D orb is the assistant's face and its button: it turns while listening, spins while thinking,
-                // pulses while speaking, and swells with the voice it hears; the small badge says what a tap does
+                // as large as the space above the conversation allows, up to 300dp
+                val side = minOf(maxHeight * 0.9f, maxWidth * 0.8f, 300.dp)
                 Box(
                     Modifier
-                        .size(136.dp)
+                        .size(side)
                         .clip(CircleShape)
-                        .clickable(
-                            role = Role.Button,
-                            onClickLabel = when (phase) {
-                                Phase.LISTENING -> "סיום המשפט"
-                                Phase.SPEAKING -> "עצירת התשובה"
-                                else -> "דיבור עם העוזר"
-                            },
-                        ) {
-                            when (phase) {
-                                Phase.PAUSED -> wake.trySend(Unit)
-                                Phase.LISTENING -> if (inApp) ear.stop()
-                                Phase.SPEAKING -> mouth.stop()
-                                Phase.THINKING -> Unit
-                            }
-                            Unit
-                        }
+                        .clickable(role = Role.Button, onClickLabel = tapLabel, onClick = tap)
                         .semantics {
                             contentDescription = when (phase) {
                                 Phase.LISTENING -> "העוזר מקשיב"
@@ -491,46 +426,143 @@ fun VoiceAssistantSheet(vm: AppViewModel, systemDialog: Boolean, onClose: () -> 
                                 Phase.PAUSED -> "העוזר ממתין"
                             }
                         },
-                    contentAlignment = Alignment.Center,
                 ) {
-                    VoiceOrb(
+                    VoiceCart(
                         mood = when (phase) {
-                            Phase.LISTENING -> OrbMood.LISTENING
-                            Phase.THINKING -> OrbMood.THINKING
-                            Phase.SPEAKING -> OrbMood.SPEAKING
-                            Phase.PAUSED -> OrbMood.RESTING
+                            Phase.LISTENING -> CartMood.LISTENING
+                            Phase.THINKING -> CartMood.THINKING
+                            Phase.SPEAKING -> CartMood.SPEAKING
+                            Phase.PAUSED -> CartMood.RESTING
                         },
                         level = level,
                         modifier = Modifier.fillMaxSize(),
                     )
-                    Box(
-                        Modifier
-                            .align(Alignment.BottomCenter)
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(if (phase == Phase.LISTENING) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.primaryContainer),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            if (phase == Phase.SPEAKING) Icons.Default.Stop else Icons.Default.Mic,
-                            contentDescription = null,
-                            tint = if (phase == Phase.LISTENING) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
                 }
             }
-            if (canUndo) {
-                TextButton(
-                    onClick = {
-                        scope.launch {
-                            val reply = vm.voiceRespond(conversation, "תבטל")
-                            canUndo = reply.canUndo
-                            bubbles += Bubble(mine = false, text = reply.text)
+            Surface(
+                shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+                color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
+                    BottomSheetDefaults.DragHandle(Modifier.align(Alignment.CenterHorizontally))
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("עוזר קולי", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                        if (speaks) {
+                            TextButton(onClick = {
+                                speed = speed.next()
+                                vm.voiceAssistantSpeed = speed
+                                mouth.setRate(speed.rate)
+                            }) { Text("קצב: ${speed.label}") }
                         }
-                    },
-                    modifier = Modifier.align(Alignment.CenterHorizontally),
-                ) { Text("ביטול הפעולה האחרונה") }
+                        IconButton(onClick = {
+                            speaks = !speaks
+                            vm.voiceAssistantSpeaks = speaks
+                            if (!speaks) mouth.stop()
+                        }) {
+                            Icon(
+                                if (speaks) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
+                                contentDescription = if (speaks) "התשובות נאמרות בקול. נגיעה להשתקה" else "התשובות מושתקות. נגיעה להפעלת הקול",
+                            )
+                        }
+                        Box {
+                            IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, contentDescription = "עוד פעולות") }
+                            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                                DropdownMenuItem(
+                                    text = { Text("שיחה חדשה") },
+                                    onClick = {
+                                        menu = false
+                                        mouth.stop()
+                                        session = vm.newVoiceSession()
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("מחיקת השיחה") },
+                                    leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null) },
+                                    onClick = {
+                                        menu = false
+                                        confirmClear = true
+                                    },
+                                )
+                            }
+                        }
+                        IconButton(onClick = onClose) { Icon(Icons.Default.Close, contentDescription = "סגירת העוזר") }
+                    }
+                    if (speaks && mute) {
+                        Text(
+                            "אין במכשיר קול בעברית, ולכן התשובות מוצגות בכתב. אפשר להוסיף קול בהגדרות הטלפון: המרת טקסט לדיבור.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 300.dp).padding(vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        itemsIndexed(bubbles) { i, b ->
+                            // the chat by day: "היום", "אתמול", "יום שלישי", "3.12"
+                            if (VoiceChatLog.newDay(bubbles.getOrNull(i - 1)?.at, b.at, zone)) {
+                                Column {
+                                    Text(
+                                        VoiceChatLog.dayLabel(b.at, System.currentTimeMillis(), zone),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                    )
+                                    VoiceBubble(b.text, b.mine, faded = false)
+                                }
+                            } else {
+                                VoiceBubble(b.text, b.mine, faded = false)
+                            }
+                        }
+                        if (partial.isNotBlank()) item { VoiceBubble(partial, mine = true, faded = true) }
+                    }
+
+                    Text(
+                        when (phase) {
+                            Phase.LISTENING -> "מקשיב. אפשר לומר מוצר אחרי מוצר"
+                            Phase.THINKING -> "רק רגע…"
+                            Phase.SPEAKING -> "נגיעה במיקרופון עוצרת את התשובה"
+                            Phase.PAUSED -> "נגיעה במיקרופון כדי להמשיך. \"זהו\" מסיים"
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Box(Modifier.fillMaxWidth().padding(top = 12.dp), contentAlignment = Alignment.Center) {
+                        FilledIconButton(
+                            onClick = tap,
+                            modifier = Modifier.size(64.dp),
+                            shape = CircleShape,
+                            colors = IconButtonDefaults.filledIconButtonColors(
+                                containerColor = if (phase == Phase.LISTENING) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = if (phase == Phase.LISTENING) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
+                            ),
+                        ) {
+                            Icon(
+                                if (phase == Phase.SPEAKING) Icons.Default.Stop else Icons.Default.Mic,
+                                contentDescription = tapLabel,
+                                modifier = Modifier.size(30.dp),
+                            )
+                        }
+                    }
+                    if (canUndo) {
+                        TextButton(
+                            onClick = {
+                                scope.launch {
+                                    val reply = vm.voiceRespond(conversation, "תבטל")
+                                    canUndo = reply.canUndo
+                                    bubbles += Bubble(mine = false, text = reply.text)
+                                }
+                            },
+                            modifier = Modifier.align(Alignment.CenterHorizontally),
+                        ) { Text("ביטול הפעולה האחרונה") }
+                    }
+                }
             }
         }
     }
