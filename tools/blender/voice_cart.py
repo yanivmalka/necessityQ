@@ -1,0 +1,269 @@
+"""
+The voice assistant's 3D shopping cart, modelled and rendered in Blender.
+
+A wire shopping cart on four wheels, holding groceries (a loaf, a baguette, a milk carton, a bottle, greens and
+apples). It sways and bobs in a seamless loop; the app plays the frames over and over, faster while the assistant
+thinks, and swells them with the voice it hears (`VoiceCart` in the app).
+
+Colours come from the app's theme, not from here. Every frame is rendered three times in grey, each time showing
+one part only (the rest held out), and tools/blender/cart_frames.py packs them into one image:
+    red   = the cart        → the theme's main colour (primary)
+    green = loaf, baguette, apples → the theme's warm accent (secondary)
+    blue  = carton, bottle, greens → a light form of the main colour
+    alpha = all of it
+The app turns the grey back into colour with a colour matrix, so the cart follows each palette, in light and dark.
+
+Run (Blender 4.2 or later, or the `bpy` Python module: pip install bpy):
+
+    blender -b -P tools/blender/voice_cart.py      # or: python tools/blender/voice_cart.py
+    python3 tools/blender/cart_frames.py             # into app/src/main/res/drawable-nodpi/voice_cart_*.webp
+
+Writes tools/blender/voice_cart.blend (to open and change in Blender) and the grey layers to tools/blender/out/.
+"""
+import math
+import os
+import sys
+
+import bpy
+import bmesh
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+OUT = os.path.join(HERE, "out")
+FRAMES = 32          # one loop
+SIZE = 320           # pixels; shown at about 200dp
+SAMPLES = 40
+
+bpy.ops.wm.read_factory_settings(use_empty=True)
+scene = bpy.context.scene
+scene.render.engine = "CYCLES"
+scene.cycles.device = "CPU"
+scene.cycles.samples = SAMPLES
+scene.cycles.use_denoising = True
+scene.render.film_transparent = True
+scene.render.resolution_x = SIZE
+scene.render.resolution_y = SIZE
+scene.render.image_settings.file_format = "PNG"
+scene.render.image_settings.color_mode = "RGBA"
+scene.render.image_settings.color_depth = "16"
+# plain values: the grey is a shading amount for the app to colour, not a picture to tone-map
+scene.view_settings.view_transform = "Standard"
+scene.frame_start = 1
+scene.frame_end = FRAMES
+
+world = bpy.data.worlds.new("World")
+scene.world = world
+world.use_nodes = True
+world.node_tree.nodes["Background"].inputs["Color"].default_value = (1, 1, 1, 1)
+world.node_tree.nodes["Background"].inputs["Strength"].default_value = 0.42
+
+
+def grey(name, roughness):
+    m = bpy.data.materials.new(name)
+    m.use_nodes = True
+    p = m.node_tree.nodes["Principled BSDF"]
+    p.inputs["Base Color"].default_value = (0.8, 0.8, 0.8, 1)
+    p.inputs["Roughness"].default_value = roughness
+    return m
+
+
+METAL = grey("Cart", 0.3)
+FOOD = grey("Food", 0.55)
+
+# the three layers: which objects each shows
+LAYERS = {"cart": [], "warm": [], "light": []}
+
+
+def put(obj, layer, material):
+    obj.data.materials.clear()
+    obj.data.materials.append(material)
+    LAYERS[layer].append(obj)
+    obj.parent = root
+    return obj
+
+
+def smooth(obj):
+    for poly in obj.data.polygons:
+        poly.use_smooth = True
+
+
+def tube(name, points, radius, layer="cart", closed=False):
+    """A round bar along [points]."""
+    curve = bpy.data.curves.new(name, "CURVE")
+    curve.dimensions = "3D"
+    curve.bevel_depth = radius
+    curve.bevel_resolution = 4
+    spline = curve.splines.new("POLY")
+    spline.points.add(len(points) - 1)
+    for p, (x, y, z) in zip(spline.points, points):
+        p.co = (x, y, z, 1)
+    spline.use_cyclic_u = closed
+    obj = bpy.data.objects.new(name, curve)
+    scene.collection.objects.link(obj)
+    bpy.context.view_layer.objects.active = obj
+    obj.select_set(True)
+    bpy.ops.object.convert(target="MESH")
+    obj.select_set(False)
+    return put(obj, layer, METAL)
+
+
+# ---------------------------------------------------------------- the cart
+bpy.ops.object.empty_add(location=(0, 0, 0))
+root = bpy.context.object
+root.name = "Cart"
+
+# the basket: an open box, wider at the top, made of wire (a grid of its faces' edges)
+bottom = [(-0.55, -0.30, 0.55), (0.42, -0.30, 0.55), (0.42, 0.30, 0.55), (-0.55, 0.30, 0.55)]
+top = [(-0.72, -0.40, 1.12), (0.62, -0.40, 1.12), (0.62, 0.40, 1.12), (-0.72, 0.40, 1.12)]
+mesh = bpy.data.meshes.new("Basket")
+bm = bmesh.new()
+vb = [bm.verts.new(v) for v in bottom]
+vt = [bm.verts.new(v) for v in top]
+bm.faces.new(vb[::-1])
+for i in range(4):
+    j = (i + 1) % 4
+    bm.faces.new((vb[i], vb[j], vt[j], vt[i]))
+bmesh.ops.subdivide_edges(bm, edges=bm.edges[:], cuts=5, use_grid_fill=True)
+bm.to_mesh(mesh)
+bm.free()
+basket = bpy.data.objects.new("Basket", mesh)
+scene.collection.objects.link(basket)
+wire = basket.modifiers.new("Wire", "WIREFRAME")
+wire.thickness = 0.022
+wire.use_even_offset = True
+put(basket, "cart", METAL)
+# a thick rim around the top, and the handle at the back
+tube("Rim", top, 0.03, closed=True)
+tube("HandleL", [(-0.72, -0.40, 1.12), (-0.92, -0.40, 1.28)], 0.026)
+tube("HandleR", [(-0.72, 0.40, 1.12), (-0.92, 0.40, 1.28)], 0.026)
+tube("Grip", [(-0.92, -0.46, 1.28), (-0.92, 0.46, 1.28)], 0.045)
+# the frame under the basket, down to the wheels
+base = [(-0.62, -0.27, 0.16), (0.48, -0.27, 0.16), (0.48, 0.27, 0.16), (-0.62, 0.27, 0.16)]
+tube("Base", base, 0.026, closed=True)
+for y in (-0.27, 0.27):
+    tube(f"LegBack{y}", [(-0.62, y, 0.16), (-0.55, y * 1.1, 0.55)], 0.024)
+    tube(f"LegFront{y}", [(0.48, y, 0.16), (0.42, y * 1.1, 0.55)], 0.024)
+for i, (x, y) in enumerate([(-0.58, -0.27), (0.44, -0.27), (-0.58, 0.27), (0.44, 0.27)]):
+    bpy.ops.mesh.primitive_cylinder_add(vertices=32, radius=0.085, depth=0.05, location=(x, y, 0.085), rotation=(math.pi / 2, 0, 0))
+    w = bpy.context.object
+    w.name = f"Wheel{i}"
+    smooth(w)
+    w.modifiers.new("Bevel", "BEVEL").width = 0.015
+    put(w, "cart", METAL)
+
+# ---------------------------------------------------------------- groceries
+FOOD_LIFT = []
+
+
+def food(obj, layer, name):
+    obj.name = name
+    smooth(obj)
+    put(obj, layer, FOOD)
+    FOOD_LIFT.append(obj)
+    return obj
+
+
+# a loaf
+bpy.ops.mesh.primitive_uv_sphere_add(segments=32, ring_count=16, radius=1, location=(0.16, -0.10, 0.86))
+loaf = food(bpy.context.object, "warm", "Loaf")
+loaf.scale = (0.26, 0.15, 0.13)
+loaf.rotation_euler = (0, 0.1, 0.5)
+# a baguette, leaning out of the basket
+bpy.ops.mesh.primitive_uv_sphere_add(segments=32, ring_count=16, radius=1, location=(-0.30, -0.20, 1.12))
+baguette = food(bpy.context.object, "warm", "Baguette")
+baguette.scale = (0.07, 0.07, 0.42)
+baguette.rotation_euler = (0.35, -0.55, 0)
+# apples
+for i, (x, y) in enumerate([(0.30, 0.16), (0.12, 0.24)]):
+    bpy.ops.mesh.primitive_uv_sphere_add(segments=32, ring_count=16, radius=0.1, location=(x, y, 0.82 + 0.03 * i))
+    food(bpy.context.object, "warm", f"Apple{i}")
+# a milk carton with a gable top
+bpy.ops.mesh.primitive_cube_add(size=1, location=(-0.30, 0.10, 0.88))
+carton = food(bpy.context.object, "light", "Carton")
+carton.scale = (0.17, 0.17, 0.38)
+carton.rotation_euler = (0, 0, 0.3)
+carton.modifiers.new("Bevel", "BEVEL").width = 0.01
+bpy.ops.mesh.primitive_cone_add(vertices=4, radius1=0.12, depth=0.1, location=(-0.30, 0.10, 1.12), rotation=(0, 0, 0.3 + math.pi / 4))
+food(bpy.context.object, "light", "CartonTop")
+# a bottle
+bpy.ops.mesh.primitive_cylinder_add(vertices=32, radius=0.075, depth=0.34, location=(-0.05, 0.22, 0.86))
+food(bpy.context.object, "light", "Bottle")
+bpy.ops.mesh.primitive_cylinder_add(vertices=24, radius=0.03, depth=0.16, location=(-0.05, 0.22, 1.09))
+food(bpy.context.object, "light", "BottleNeck")
+# greens: a bunch of leaves above the rim
+for i, (x, y, z, s) in enumerate([(0.38, -0.12, 1.02, 0.12), (0.30, -0.22, 1.08, 0.1), (0.44, -0.24, 1.0, 0.09)]):
+    bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=3, radius=s, location=(x, y, z))
+    leaf = food(bpy.context.object, "light", f"Greens{i}")
+    leaf.scale = (1, 0.7, 1.4)
+    d = leaf.modifiers.new("Crinkle", "DISPLACE")
+    d.texture = bpy.data.textures.get("Crinkle") or bpy.data.textures.new("Crinkle", type="CLOUDS")
+    d.texture.noise_scale = 0.05
+    d.strength = 0.03
+bpy.ops.mesh.primitive_cylinder_add(vertices=16, radius=0.03, depth=0.3, location=(0.38, -0.18, 0.85))
+food(bpy.context.object, "light", "Stalk")
+
+
+# ---------------------------------------------------------------- motion: a sway and a bob, one loop
+def drive(obj, path, index, expression):
+    fc = obj.driver_add(path, index)
+    fc.driver.type = "SCRIPTED"
+    fc.driver.expression = expression
+
+
+T = f"(2 * pi * (frame - 1) / {FRAMES})"
+drive(root, "rotation_euler", 2, f"radians(-38) + radians(16) * sin({T})")
+drive(root, "rotation_euler", 1, f"radians(2.5) * sin(2 * {T})")
+drive(root, "location", 2, f"0.03 * sin(2 * {T} + 1)")
+# the groceries bounce a little, each at its own moment
+for i, obj in enumerate(FOOD_LIFT):
+    z = obj.location.z
+    drive(obj, "location", 2, f"{z} + 0.018 * max(0, sin(2 * {T} + {i * 0.9}))")
+
+# ---------------------------------------------------------------- light and camera
+bpy.ops.object.light_add(type="AREA", location=(1.6, -2.6, 3.0))
+key = bpy.context.object
+key.data.energy = 260
+key.data.size = 2.0
+key.rotation_euler = (math.radians(42), 0, math.radians(30))
+bpy.ops.object.light_add(type="AREA", location=(-2.0, 2.2, 2.2))
+rim = bpy.context.object
+rim.data.energy = 140
+rim.data.size = 1.5
+rim.rotation_euler = (math.radians(-50), 0, math.radians(215))
+
+bpy.ops.object.empty_add(location=(-0.08, 0, 0.62))
+aim = bpy.context.object
+aim.name = "Aim"
+bpy.ops.object.camera_add(location=(0, -4.2, 1.9))
+cam = bpy.context.object
+cam.data.lens = 58
+c = cam.constraints.new("TRACK_TO")
+c.target = aim
+c.track_axis = "TRACK_NEGATIVE_Z"
+c.up_axis = "UP_Y"
+scene.camera = cam
+
+os.makedirs(OUT, exist_ok=True)
+bpy.ops.wm.save_as_mainfile(filepath=os.path.join(HERE, "voice_cart.blend"))
+
+
+# ---------------------------------------------------------------- render: three grey layers per frame
+def show_only(layer):
+    for name, objs in LAYERS.items():
+        for obj in objs:
+            obj.is_holdout = name != layer
+
+
+if "--no-render" not in sys.argv:
+    frames = range(1, FRAMES + 1)
+    if "--frame" in sys.argv:
+        frames = [int(sys.argv[sys.argv.index("--frame") + 1])]
+    for layer in LAYERS:
+        show_only(layer)
+        for f in frames:
+            scene.frame_set(f)
+            scene.render.filepath = os.path.join(OUT, f"{layer}_{f:04d}.png")
+            bpy.ops.render.render(write_still=True)
+    show_only(None)
+    for objs in LAYERS.values():
+        for obj in objs:
+            obj.is_holdout = False
