@@ -108,6 +108,8 @@ internal object FirestoreMapping {
         "lineId" to p.lineId,
         "storeId" to p.storeId,
         "people" to p.householdPeople,
+        "paid" to p.paid,
+        "paidStore" to p.paidStore,
     )
 
     fun purchaseFrom(doc: DocumentSnapshot): Purchase? {
@@ -124,6 +126,8 @@ internal object FirestoreMapping {
             lineId = doc.getString("lineId"),
             storeId = doc.getString("storeId"),
             householdPeople = doc.getDouble("people"),
+            paid = doc.getDouble("paid"),
+            paidStore = doc.getString("paidStore"),
         )
     }
 

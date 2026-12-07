@@ -152,9 +152,14 @@ fun ReceiptSheet(vm: AppViewModel) {
     when (val s = state) {
         null -> Unit
         is AppViewModel.ReceiptState.Reading -> ReadingDialog(s, onCancel = vm::closeReceipt)
-        is AppViewModel.ReceiptState.Result -> ReceiptResultDialog(
-            s, onAdd = { vm.confirmReceipt(s, it) }, onDismiss = vm::closeReceipt,
-        )
+        is AppViewModel.ReceiptState.Result -> {
+            val snapshot by vm.snapshot.collectAsStateWithLifecycle()
+            // the products still needed on the list: confirming checks them off
+            val onList = remember(snapshot) {
+                snapshot?.lines.orEmpty().filter { it.status == app.necessityq.domain.LineStatus.NEEDED }.map { it.itemId }.toSet()
+            }
+            ReceiptResultDialog(s, onList, onAdd = { vm.confirmReceipt(s, it) }, onDismiss = vm::closeReceipt)
+        }
     }
 }
 
@@ -197,6 +202,7 @@ private fun ReadingDialog(reading: AppViewModel.ReceiptState.Reading, onCancel: 
 @Composable
 private fun ReceiptResultDialog(
     result: AppViewModel.ReceiptState.Result,
+    onList: Set<String>,
     onAdd: (List<ReceiptItem>) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -210,7 +216,7 @@ private fun ReceiptResultDialog(
             Column {
                 Text(
                     buildString {
-                        append("זה מה שנקרא מהקבלה. מה שמסומן יירשם כנקנה")
+                        append("זה מה שנקרא מהקבלה. מה שמסומן יירשם כנקנה, עם המחיר ששולם")
                         reading.date?.let { append(" ב-${dayFirst(it)}") }
                         append(".")
                         reading.total?.let { append(" סך הקבלה ${Quantity.formatNumber(it)} ₪.") }
@@ -244,6 +250,13 @@ private fun ReceiptResultDialog(
                             Spacer(Modifier.width(8.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(item.identity.displayName)
+                                if (item.identity.id in onList) {
+                                    Text(
+                                        "ברשימה: יסומן כנקנה",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
                                 // the line as printed, so a wrong match is recognised
                                 if (item.rawName != item.identity.displayName) {
                                     Text(

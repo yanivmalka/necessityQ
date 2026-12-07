@@ -153,6 +153,8 @@ private fun MenuHome(vm: AppViewModel, modifier: Modifier, onOpen: (MenuPage) ->
     /** Recipes ticked for deletion; null = not in selection mode. */
     var picked by remember { mutableStateOf<Set<String>?>(null) }
     var confirmBulkDelete by remember { mutableStateOf(false) }
+    /** Dinners offered by "מילוי ארוחות הערב", waiting for the household to keep them. */
+    var weekPicks by remember { mutableStateOf<List<app.necessityq.domain.WeekPlanner.Pick>?>(null) }
     BackHandler(enabled = picked != null) { picked = null }
     LaunchedEffect(horizon) { if (selected < todayDay || selected >= todayDay + horizon) selected = todayDay }
     val dishes = data.dishes.associateBy { it.id }
@@ -255,6 +257,30 @@ private fun MenuHome(vm: AppViewModel, modifier: Modifier, onOpen: (MenuPage) ->
                 Button(onClick = { vm.addMenuToList(todayDay, horizon) }, modifier = Modifier.fillMaxWidth(), enabled = planned > 0) {
                     Icon(Icons.Default.ShoppingCart, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp))
                     Text(if (planned > 0) "מרכיבים לרשימה · $planned ארוחות ב-$horizon הימים הקרובים" else "אין עדיין ארוחות מתוכננות")
+                }
+                // the empty dinners filled by taste, what is at home, and variety (offered, then kept or not)
+                if (data.dishes.any { !it.isKit }) {
+                    OutlinedButton(
+                        onClick = {
+                            val have = app.necessityq.domain.WeekPlanner.recentlyBought(purchases, today)
+                            val picks = app.necessityq.domain.WeekPlanner.fill(data, todayDay, horizon, have = have)
+                            if (picks.isEmpty()) vm.showMessage("כל ארוחות הערב בימים הקרובים כבר מתוכננות") else weekPicks = picks
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("מילוי ארוחות הערב לפי הטעמים ומה שיש בבית") }
+                }
+                // what the planned meals give against what the family needs (Tzameret values)
+                val index by vm.nutrition.collectAsStateWithLifecycle()
+                LaunchedEffect(planned > 0) { if (planned > 0) vm.loadNutrition() }
+                val week = remember(data, index) {
+                    index?.let { app.necessityq.domain.NutritionGoals.week(data, it, todayDay, horizon, today) }
+                }
+                week?.summary()?.let { text ->
+                    Text(
+                        text + " הערכה כללית לפי גיל ומין, לא המלצה אישית.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
 
@@ -371,6 +397,48 @@ private fun MenuHome(vm: AppViewModel, modifier: Modifier, onOpen: (MenuPage) ->
 
     picking?.let { (day, slot) ->
         PickDishDialog(vm, data, day, slot, onDismiss = { picking = null }, onSearch = { picking = null; onOpen(MenuPage.Search) })
+    }
+    weekPicks?.let { picks ->
+        var keep by remember(picks) { mutableStateOf(picks.indices.toSet()) }
+        AlertDialog(
+            onDismissRequest = { weekPicks = null },
+            title = { Text("ארוחות ערב לימים הקרובים") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        "לפי מה שהמשפחה אוהבת, מה שיש בבית, ובלי לחזור על אותה ארוחה. מה שמסומן נכנס לתפריט לתאריך הזה בלבד.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    picks.forEachIndexed { i, p ->
+                        val d = LocalDate.ofEpochDay(p.epochDay)
+                        Row(
+                            Modifier.fillMaxWidth().clickable { keep = if (i in keep) keep - i else keep + i }.padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(checked = i in keep, onCheckedChange = null)
+                            Column(Modifier.weight(1f)) {
+                                Text("${MealPlanner.shortDayNames[MealPlanner.weekdayIndex(d)]} ${d.format(shortDate)} · ${dishes[p.dishId]?.name.orEmpty()}")
+                                app.necessityq.domain.WeekPlanner.reason(p).takeIf { it.isNotEmpty() }?.let {
+                                    Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val chosen = picks.filterIndexed { i, _ -> i in keep }
+                        weekPicks = null
+                        vm.updateMeals { app.necessityq.domain.WeekPlanner.apply(it, chosen) }
+                    },
+                    enabled = keep.isNotEmpty(),
+                ) { Text("הוספה לתפריט") }
+            },
+            dismissButton = { TextButton(onClick = { weekPicks = null }) { Text("ביטול") } },
+        )
     }
     if (confirmBulkDelete) {
         val ids = picked.orEmpty()

@@ -798,6 +798,11 @@ private enum class AppPermission(val label: String, val hint: String, val permis
         "סופרים קרובים במחירים, וזיהוי שאתם בסופר כדי לעבור לקנייה בנגיעה.",
         listOf(android.Manifest.permission.ACCESS_COARSE_LOCATION, android.Manifest.permission.ACCESS_FINE_LOCATION),
     ),
+    BACKGROUND_LOCATION(
+        "זיהוי סופר גם כשהאפליקציה סגורה",
+        "כשנכנסים לסופר ונשארים בו כמה דקות מגיעה התראה, והרשימה נפתחת עם המחירים שלו. המיקום נשאר בטלפון.",
+        if (android.os.Build.VERSION.SDK_INT >= 29) listOf(android.Manifest.permission.ACCESS_BACKGROUND_LOCATION) else emptyList(),
+    ),
     MICROPHONE(
         "מיקרופון",
         "הקלטת הודעות קוליות בצ'אט פוד, ודיבור עם העוזר הקולי.",
@@ -807,6 +812,7 @@ private enum class AppPermission(val label: String, val hint: String, val permis
 
     fun granted(context: android.content.Context): Boolean = when (this) {
         NOTIFICATIONS -> androidx.core.app.NotificationManagerCompat.from(context).areNotificationsEnabled()
+        BACKGROUND_LOCATION -> app.necessityq.platform.StoreVisits.permitted(context)
         else -> permissions.any {
             androidx.core.content.ContextCompat.checkSelfPermission(context, it) == android.content.pm.PackageManager.PERMISSION_GRANTED
         }
@@ -853,6 +859,28 @@ private fun PermissionsCard() {
         }
         runCatching { context.startActivity(intent) }
     }
+    var explainBackground by remember { mutableStateOf(false) }
+    if (explainBackground) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { explainBackground = false },
+            title = { Text("מיקום ברקע") },
+            text = {
+                Text(
+                    "כדי לדעת שנכנסתם לסופר גם כשהאפליקציה סגורה, האפליקציה צריכה גישה למיקום גם ברקע. " +
+                        "הטלפון שומר על כמה עיגולים סביב הסופרים שבמעקב והקרובים אליכם, וכשנשארים באחד מהם כמה דקות מגיעה התראה. " +
+                        "המיקום לא נשלח לשום מקום ולא נשמר. בחלון הבא בחרו \"לאפשר כל הזמן\". אפשר לכבות בכל רגע בהגדרות הטלפון.",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    explainBackground = false
+                    asking = AppPermission.BACKGROUND_LOCATION
+                    launcher.launch(AppPermission.BACKGROUND_LOCATION.permissions.toTypedArray())
+                }) { Text("המשך") }
+            },
+            dismissButton = { TextButton(onClick = { explainBackground = false }) { Text("לא עכשיו") } },
+        )
+    }
     SettingsCard("הרשאות", "מה האפליקציה רשאית לעשות בטלפון. אפשר להדליק מכאן; כיבוי נעשה בהגדרות הטלפון, שנפתחות בנגיעה.") {
         AppPermission.entries.forEach { p ->
             val granted = remember(tick) { p.granted(context) }
@@ -860,6 +888,12 @@ private fun PermissionsCard() {
                 when {
                     granted -> openSettings(p)
                     p.permissions.isEmpty() || p in blocked -> openSettings(p)
+                    // the background location is asked for only after the app's own explanation, and after the
+                    // location itself (Android asks for it in that order)
+                    p == AppPermission.BACKGROUND_LOCATION && !AppPermission.LOCATION.granted(context) -> {
+                        asking = AppPermission.LOCATION; launcher.launch(AppPermission.LOCATION.permissions.toTypedArray())
+                    }
+                    p == AppPermission.BACKGROUND_LOCATION -> explainBackground = true
                     else -> { asking = p; launcher.launch(p.permissions.toTypedArray()) }
                 }
             }

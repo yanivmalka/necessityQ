@@ -545,8 +545,16 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
         _receipt.value = null
         val (hid, uid, _) = ctx() ?: return
         launchSafe {
-            val n = container.service.importReceipt(hid, uid, result.reading, kept)
-            _messages.tryEmit(if (n == 1) "נרשם מוצר אחד מהקבלה" else "נרשמו $n מוצרים מהקבלה, והרשימה לומדת מהם")
+            val done = container.service.importReceipt(hid, uid, result.reading, kept)
+            val n = done.recorded
+            val recorded = if (n == 1) "נרשם מוצר אחד מהקבלה" else "נרשמו $n מוצרים מהקבלה"
+            _messages.tryEmit(
+                when (done.checkedOff) {
+                    0 -> if (n == 1) recorded else "$recorded, והרשימה לומדת מהם"
+                    1 -> "$recorded, ופריט אחד ברשימה סומן כנקנה"
+                    else -> "$recorded, ו-${done.checkedOff} פריטים ברשימה סומנו כנקנו"
+                },
+            )
         }
     }
 
@@ -858,6 +866,15 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
         .flatMapLatest<String?, MealData?> { hid -> if (hid == null) emptyFlow() else container.meals.meals(hid) }
         .catch { emit(null) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    init {
+        // children in the family profiles: ads are not personalized and suit a family (AdAudience)
+        viewModelScope.launch {
+            loadedMeals.collect { d ->
+                if (d != null) AdsAudience.update(app.necessityq.domain.AdAudience.of(d.members, java.time.LocalDate.now()))
+            }
+        }
+    }
 
     val meals: StateFlow<MealData> = loadedMeals
         .map { it ?: MealData() }
@@ -1749,6 +1766,34 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
+    /** Bumped when the app comes to the front: the supermarket circles are registered again (Android may have dropped them). */
+    val storeFencesTick = MutableStateFlow(0)
+
+    private data class FenceInputs(
+        val branches: List<app.necessityq.domain.PriceBranch>,
+        val followed: List<String>,
+        val position: Pair<Double, Double>?,
+        val tick: Int,
+    )
+
+    init {
+        // the supermarkets watched while the app is closed (StoreVisits): the followed ones and the nearest, chosen
+        // again when they change or the phone has moved; nothing without the background-location permission
+        viewModelScope.launch {
+            combine(priceBranches, selectedPriceBranches, userPosition, storeFencesTick) { all, followed, pos, tick ->
+                // a rounded position (about 5 km): small moves don't re-register
+                val rounded = pos?.let { (kotlin.math.round(it.first * 20) / 20) to (kotlin.math.round(it.second * 20) / 20) }
+                FenceInputs(all, followed, rounded, tick)
+            }
+                .distinctUntilChanged()
+                .mapLatest { f -> app.necessityq.domain.StoreFences.choose(f.branches, f.followed, f.position?.first, f.position?.second) }
+                .flowOn(kotlinx.coroutines.Dispatchers.Default)
+                .collect { fences ->
+                    runCatching { app.necessityq.platform.StoreVisits.register(container.appContext, fences) }
+                }
+        }
+    }
+
     /** Loads the prices of a branch the user walked into (not one the household follows) for this visit. */
     private fun visitBranch(branch: app.necessityq.domain.PriceBranch) {
         // the copy on the device (or the server's current one) at once
@@ -2081,7 +2126,10 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
                 val basket = infos.keys.associateWith { id ->
                     app.necessityq.domain.PromoOffers.basket(promos[id], now, settings.includeMembers)
                 }
-                app.necessityq.domain.ShoppingPlanner.plan(lines, quotes, home, settings.threshold.toDouble(), settings.maxStores, basket)
+                // a line no branch prices is estimated from what a receipt showed the household paid for it
+                val priced = quotes.values.flatMap { it.keys }.toSet()
+                val paid = app.necessityq.domain.PaidPrices.fillMissing(lines, priced, purchases.value, System.currentTimeMillis())
+                app.necessityq.domain.ShoppingPlanner.plan(lines, quotes, home, settings.threshold.toDouble(), settings.maxStores, basket, paid)
             }
             .flowOn(kotlinx.coroutines.Dispatchers.Default)
             .catch { emit(null) }
@@ -3144,6 +3192,8 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun checkForUpdates(manual: Boolean) {
+        // the Google Play build is updated by the store, never by downloading an APK (Play's policy)
+        if (BuildConfig.PLAY_STORE) return
         if (_update.value is UpdateState.Checking || _update.value is UpdateState.Downloading) return
         lastUpdateCheck = System.currentTimeMillis()
         _update.value = UpdateState.Checking

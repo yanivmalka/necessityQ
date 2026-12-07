@@ -73,6 +73,8 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         AdsConsent.gather(this)
+        // the "no ads" subscription: what the account owns, and the plans Play offers
+        app.necessityq.platform.Billing.start(this)
         setContent {
             val bright by vm.brightTheme.collectAsStateWithLifecycle()
             val palette by vm.palette.collectAsStateWithLifecycle()
@@ -166,6 +168,8 @@ class MainActivity : ComponentActivity() {
         app.necessityq.platform.MentionAlerter.appVisible = true
         // Android often keeps the app in memory, so "opening" it is usually a return to the foreground
         vm.onForeground()
+        // the supermarkets watched while the app is closed: registered again (a permission may have changed)
+        vm.storeFencesTick.value++
     }
 
     override fun onStop() {
@@ -210,6 +214,13 @@ private fun Root(vm: AppViewModel) {
     val systemMessages = remember { SystemMessagesState() }
     LaunchedEffect(Unit) { vm.messages.collect { systemMessages.show(it) } }
     LaunchedEffect(Unit) { vm.undo.collect { event -> systemMessages.show(event.text, event.undo, event.label) } }
+    // the home-screen widget follows the list while the app is open (ListWidget)
+    val widgetContext = LocalContext.current
+    LaunchedEffect(Unit) {
+        vm.snapshot.collect { snap ->
+            if (snap != null) app.necessityq.platform.ListWidget.publish(widgetContext, app.necessityq.domain.ListWidgetText.of(snap.lines))
+        }
+    }
 
     // notifications (Android 13+) — asked in context (a second member, the first "חסר" or tag), once per run
     val notifPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }

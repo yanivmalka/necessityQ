@@ -332,6 +332,8 @@ fun ItemSheet(
                 BranchPriceSection(vm, itemId = itemId, info = priceInfo, onPick = { pickerOpen = true })
                 // the chosen product at every followed branch, like a stock ticker
                 BranchQuotesStrip(vm, chosen = priceInfo?.preferred)
+                // what a receipt showed the household paid for it last
+                PaidPriceLine(vm, itemId)
             }
             // promotions on it at the followed branches: where and how much (the gift on its tile)
             if (features.isOn(app.necessityq.domain.Feature.PROMOS, mode)) ItemPromotions(vm, itemId)
@@ -1121,6 +1123,28 @@ private fun BranchComparison(c: app.necessityq.domain.PriceComparison, branches:
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
+}
+
+/** "שילמתם 13.8 ₪ על 2 יח' ברמי לוי, 27.11": the last price a receipt showed for the item; nothing when none did. */
+@Composable
+private fun PaidPriceLine(vm: AppViewModel, itemId: String) {
+    val purchases by vm.purchases.collectAsStateWithLifecycle()
+    val paid = remember(purchases, itemId) { app.necessityq.domain.PaidPrices.last(purchases, itemId) } ?: return
+    val day = Instant.ofEpochMilli(paid.atMillis).atZone(ZoneId.systemDefault()).toLocalDate()
+    Text(
+        buildString {
+            append("שילמתם ${app.necessityq.domain.PriceData.formatPrice(paid.paid)}")
+            val q = paid.quantity
+            q?.let { append(" על ${it.format()}") }
+            paid.store?.let { append(" ב$it") }
+            append(", ${day.dayOfMonth}.${day.monthValue}")
+            if (q != null && q.baseAmount != 1.0) {
+                append(" (${app.necessityq.domain.PriceData.formatPrice(paid.unitPrice)} ${paid.per})")
+            }
+        },
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
 }
 
 /** The item page's own window: drawn edge to edge with no dimming, status-bar icons readable on the page. */
