@@ -1,6 +1,9 @@
 package app.necessityq.ui
 
 import android.content.Context
+import android.content.res.Resources
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.provider.Settings
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -19,7 +22,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -30,23 +33,23 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.imageResource
 import app.necessityq.R
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlin.math.PI
-import kotlin.math.abs
 import kotlin.math.sin
 
 /**
- * The frames of the cart, one loop: rendered in Blender by tools/blender/voice_cart.py and packed by
- * tools/blender/cart_frames.py. Each frame holds grey shading, not colour: red is the cart, green the warm
- * groceries, blue the light ones; [cartColors] colours them from the theme. Listed by name so the build keeps them.
+ * The cart's frames, one loop, rendered in Blender by tools/blender/voice_cart.py and made into images by
+ * tools/blender/cart_frames.py: the cart in grey ([cartColors] colours it from the theme), and the groceries in their
+ * own colours, drawn over it. Listed by name so the build keeps them.
  */
 private val cartFrames = intArrayOf(
     R.drawable.voice_cart_00, R.drawable.voice_cart_01, R.drawable.voice_cart_02, R.drawable.voice_cart_03,
@@ -56,7 +59,15 @@ private val cartFrames = intArrayOf(
     R.drawable.voice_cart_16, R.drawable.voice_cart_17, R.drawable.voice_cart_18, R.drawable.voice_cart_19,
     R.drawable.voice_cart_20, R.drawable.voice_cart_21, R.drawable.voice_cart_22, R.drawable.voice_cart_23,
     R.drawable.voice_cart_24, R.drawable.voice_cart_25, R.drawable.voice_cart_26, R.drawable.voice_cart_27,
-    R.drawable.voice_cart_28, R.drawable.voice_cart_29, R.drawable.voice_cart_30, R.drawable.voice_cart_31,
+)
+private val foodFrames = intArrayOf(
+    R.drawable.voice_food_00, R.drawable.voice_food_01, R.drawable.voice_food_02, R.drawable.voice_food_03,
+    R.drawable.voice_food_04, R.drawable.voice_food_05, R.drawable.voice_food_06, R.drawable.voice_food_07,
+    R.drawable.voice_food_08, R.drawable.voice_food_09, R.drawable.voice_food_10, R.drawable.voice_food_11,
+    R.drawable.voice_food_12, R.drawable.voice_food_13, R.drawable.voice_food_14, R.drawable.voice_food_15,
+    R.drawable.voice_food_16, R.drawable.voice_food_17, R.drawable.voice_food_18, R.drawable.voice_food_19,
+    R.drawable.voice_food_20, R.drawable.voice_food_21, R.drawable.voice_food_22, R.drawable.voice_food_23,
+    R.drawable.voice_food_24, R.drawable.voice_food_25, R.drawable.voice_food_26, R.drawable.voice_food_27,
 )
 
 /** What the cart shows: the assistant listens, thinks, speaks, or waits for a tap. */
@@ -65,58 +76,87 @@ enum class CartMood { LISTENING, THINKING, SPEAKING, RESTING }
 /** Frames a second for each mood: an easy sway while listening, a quick one while thinking, still while resting. */
 private fun CartMood.fps(): Int = when (this) {
     CartMood.LISTENING -> 14
-    CartMood.THINKING -> 30
-    CartMood.SPEAKING -> 20
+    CartMood.THINKING -> 24
+    CartMood.SPEAKING -> 18
     CartMood.RESTING -> 0
 }
 
 /** Brightens the rendered grey, whose lit parts are about 0.8, so they reach the theme's full colour. */
 private const val GAIN = 1.3f
 
-/**
- * The colour matrix that paints a frame in the theme: the cart in the main colour, the loaf, baguette and apples in
- * the warm accent (or, where that is close to the main colour, as in the orange palette, the other accent), and the
- * carton, bottle and greens in a light form of the main colour. Light and dark, in every palette ([AppPalette]).
- */
+/** The colour matrix that paints the grey cart in the theme's main colour: every palette, light and dark. */
 internal fun cartColors(scheme: ColorScheme): ColorMatrix {
-    val cart = scheme.primary
-    val warm = if (closeHue(scheme.primary, scheme.secondary)) scheme.tertiary else scheme.secondary
-    val light = lerp(scheme.primary, Color.White, 0.55f)
-    fun row(pick: (Color) -> Float) = floatArrayOf(pick(cart) * GAIN, pick(warm) * GAIN, pick(light) * GAIN, 0f, 0f)
-    return ColorMatrix(row { it.red } + row { it.green } + row { it.blue } + floatArrayOf(0f, 0f, 0f, 1f, 0f))
+    val c = scheme.primary
+    fun row(v: Float) = floatArrayOf(v * GAIN, 0f, 0f, 0f, 0f)
+    return ColorMatrix(row(c.red) + row(c.green) + row(c.blue) + floatArrayOf(0f, 0f, 0f, 1f, 0f))
 }
-
-/** True when two colours would read as one (the orange palette's main colour and the amber accent). */
-private fun closeHue(a: Color, b: Color): Boolean =
-    abs(a.red - b.red) + abs(a.green - b.green) + abs(a.blue - b.blue) < 0.45f
 
 /** True when the phone is set to remove animations (Settings, Accessibility): the cart then stands still. */
 private fun animationsOff(context: Context): Boolean =
     Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
 
 /**
- * The voice assistant's 3D shopping cart, in the theme's colours ([cartColors]), shown above the conversation. It
- * sways while listening and swells with the voice it hears ([level], the microphone's loudness in dB, about 0 to 10),
- * sways quickly while thinking, bounces while it speaks, and dims and stops when it waits for a tap. A soft glow in
- * the main colour sits behind it. Decorative: the button around it carries the words for screen readers.
+ * Decodes the frames one at a time into two bitmaps per layer, taking turns, so a loop of large frames costs the
+ * memory of two and not of all of them. The pair on screen ([CartFrame.slot]) is never written while it is shown.
+ */
+private class FrameReader(private val res: Resources) {
+    private val cart = arrayOfNulls<Bitmap>(2)
+    private val food = arrayOfNulls<Bitmap>(2)
+
+    private fun decode(id: Int, reuse: Bitmap?): Bitmap {
+        val options = BitmapFactory.Options().apply {
+            inScaled = false
+            inMutable = true
+            inBitmap = reuse
+        }
+        return try {
+            BitmapFactory.decodeResource(res, id, options)
+        } catch (_: IllegalArgumentException) {
+            // the spare could not be reused: a new one
+            BitmapFactory.decodeResource(res, id, BitmapFactory.Options().apply { inScaled = false; inMutable = true })
+        }
+    }
+
+    /** Frame [index], into the slot that is not [showing]. One call at a time ([lock]). */
+    fun read(index: Int, showing: Int?): CartFrame {
+        val slot = if (showing == 0) 1 else 0
+        cart[slot] = decode(cartFrames[index], cart[slot])
+        food[slot] = decode(foodFrames[index], food[slot])
+        return CartFrame(index, slot, cart[slot]!!.asImageBitmap(), food[slot]!!.asImageBitmap())
+    }
+
+    val lock = Mutex()
+}
+
+/** Frame [index]: the grey cart and the groceries over it, read into [slot]. */
+private class CartFrame(val index: Int, val slot: Int, val cart: ImageBitmap, val food: ImageBitmap)
+
+/**
+ * The voice assistant's 3D shopping cart, shown above the conversation: the cart in the theme's main colour
+ * ([cartColors]) and the groceries in their own colours. It sways while listening and swells with the voice it hears
+ * ([level], the microphone's loudness in dB, about 0 to 10), sways quickly while thinking, bounces while it speaks,
+ * and dims and stops when it waits for a tap. A soft glow in the main colour sits behind it. Decorative: the button
+ * around it carries the words for screen readers.
  */
 @Composable
 fun VoiceCart(mood: CartMood, level: Float, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val still = remember { animationsOff(context) }
-    // decoded once, off the main thread, so opening the assistant does not stutter; drawn as they arrive
-    val frames = remember { mutableStateListOf<ImageBitmap>() }
-    LaunchedEffect(Unit) {
-        val res = context.resources
-        for (id in cartFrames) frames += withContext(Dispatchers.Default) { ImageBitmap.imageResource(res, id) }
-    }
-    var frame by remember { mutableIntStateOf(0) }
+    val reader = remember { FrameReader(context.resources) }
+    // the frame to show, and the one on screen (read off the main thread; the one before stays meanwhile)
+    var index by remember { mutableIntStateOf(0) }
+    var shown by remember { mutableStateOf<CartFrame?>(null) }
     LaunchedEffect(mood, still) {
         val fps = if (still) 0 else mood.fps()
-        if (fps == 0) return@LaunchedEffect
         while (isActive) {
+            if (shown?.index != index) {
+                val want = index
+                val showing = shown?.slot
+                shown = withContext(Dispatchers.Default) { reader.lock.withLock { reader.read(want, showing) } }
+            }
+            if (fps == 0) break
             delay(1000L / fps)
-            frame = (frame + 1) % cartFrames.size
+            index = (index + 1) % cartFrames.size
         }
     }
 
@@ -165,19 +205,18 @@ fun VoiceCart(mood: CartMood, level: Float, modifier: Modifier = Modifier) {
                 radius = r,
             )
         }
-        frames.getOrNull(frame.coerceAtMost(frames.size - 1).coerceAtLeast(0))?.let { bitmap ->
-            Image(
-                bitmap = bitmap,
-                contentDescription = null,
-                colorFilter = paint,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        scaleX = swell
-                        scaleY = swell
-                        alpha = dim
-                    },
-            )
+        shown?.let { f ->
+            val layer = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    scaleX = swell
+                    scaleY = swell
+                    alpha = dim
+                }
+            Box(layer) {
+                Image(bitmap = f.cart, contentDescription = null, colorFilter = paint, modifier = Modifier.fillMaxSize())
+                Image(bitmap = f.food, contentDescription = null, modifier = Modifier.fillMaxSize())
+            }
         }
     }
 }
