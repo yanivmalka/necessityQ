@@ -56,7 +56,6 @@ private val cartFrames = intArrayOf(
     R.drawable.voice_cart_16, R.drawable.voice_cart_17, R.drawable.voice_cart_18, R.drawable.voice_cart_19,
     R.drawable.voice_cart_20, R.drawable.voice_cart_21, R.drawable.voice_cart_22, R.drawable.voice_cart_23,
     R.drawable.voice_cart_24, R.drawable.voice_cart_25, R.drawable.voice_cart_26, R.drawable.voice_cart_27,
-    R.drawable.voice_cart_28, R.drawable.voice_cart_29, R.drawable.voice_cart_30, R.drawable.voice_cart_31,
 )
 
 /** What the cart shows: the assistant listens, thinks, speaks, or waits for a tap. */
@@ -74,9 +73,9 @@ private fun CartMood.fps(): Int = when (this) {
 private const val GAIN = 1.3f
 
 /**
- * The colour matrix that paints a frame in the theme: the cart in the main colour, the loaf, baguette and apples in
+ * The colour matrix that paints a frame in the theme: the cart in the main colour, the baguette, apples and bananas in
  * the warm accent (or, where that is close to the main colour, as in the orange palette, the other accent), and the
- * carton, bottle and greens in a light form of the main colour. Light and dark, in every palette ([AppPalette]).
+ * carton and bottle in a light form of the main colour. Light and dark, in every palette ([AppPalette]).
  */
 internal fun cartColors(scheme: ColorScheme): ColorMatrix {
     val cart = scheme.primary

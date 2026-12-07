@@ -1,15 +1,15 @@
 """
 The voice assistant's 3D shopping cart, modelled and rendered in Blender.
 
-A wire shopping cart on four wheels, holding groceries (a loaf, a baguette, a milk carton, a bottle, greens and
-apples). It sways and bobs in a seamless loop; the app plays the frames over and over, faster while the assistant
+A wire shopping cart on four wheels, holding groceries that rise above its rim (a baguette, a bottle, a milk carton, apples and
+bananas), each with a darker outline so it stands apart. It sways and bobs in a seamless loop; the app plays the frames over and over, faster while the assistant
 thinks, and swells them with the voice it hears (`VoiceCart` in the app).
 
 Colours come from the app's theme, not from here. Every frame is rendered three times in grey, each time showing
 one part only (the rest held out), and tools/blender/cart_frames.py packs them into one image:
     red   = the cart        → the theme's main colour (primary)
-    green = loaf, baguette, apples → the theme's warm accent (secondary)
-    blue  = carton, bottle, greens → a light form of the main colour
+    green = baguette, apples, bananas → the theme's warm accent (secondary)
+    blue  = carton, bottle, leaves → a light form of the main colour
     alpha = all of it
 The app turns the grey back into colour with a colour matrix, so the cart follows each palette, in light and dark.
 
@@ -29,8 +29,8 @@ import bmesh
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "out")
-FRAMES = 32          # one loop
-SIZE = 320           # pixels; shown at about 200dp
+FRAMES = 28          # one loop
+SIZE = 384           # pixels; shown at up to 300dp
 SAMPLES = 40
 
 bpy.ops.wm.read_factory_settings(use_empty=True)
@@ -57,17 +57,28 @@ world.node_tree.nodes["Background"].inputs["Color"].default_value = (1, 1, 1, 1)
 world.node_tree.nodes["Background"].inputs["Strength"].default_value = 0.42
 
 
-def grey(name, roughness):
+def grey(name, roughness, edge):
+    """Light grey that darkens toward the outline ([edge]: how dark the rim gets), so each item stands apart from
+    the one behind it even when both take the same colour in the app."""
     m = bpy.data.materials.new(name)
     m.use_nodes = True
-    p = m.node_tree.nodes["Principled BSDF"]
-    p.inputs["Base Color"].default_value = (0.8, 0.8, 0.8, 1)
+    nt = m.node_tree
+    p = nt.nodes["Principled BSDF"]
     p.inputs["Roughness"].default_value = roughness
+    weight = nt.nodes.new("ShaderNodeLayerWeight")
+    weight.inputs["Blend"].default_value = 0.5
+    ramp = nt.nodes.new("ShaderNodeValToRGB")
+    ramp.color_ramp.elements[0].position = 0.55
+    ramp.color_ramp.elements[0].color = (0.85, 0.85, 0.85, 1)
+    ramp.color_ramp.elements[1].position = 0.95
+    ramp.color_ramp.elements[1].color = (edge, edge, edge, 1)
+    nt.links.new(weight.outputs["Facing"], ramp.inputs["Fac"])
+    nt.links.new(ramp.outputs["Color"], p.inputs["Base Color"])
     return m
 
 
-METAL = grey("Cart", 0.3)
-FOOD = grey("Food", 0.55)
+METAL = grey("Cart", 0.3, 0.45)
+FOOD = grey("Food", 0.5, 0.12)
 
 # the three layers: which objects each shows
 LAYERS = {"cart": [], "warm": [], "light": []}
@@ -122,13 +133,13 @@ bm.faces.new(vb[::-1])
 for i in range(4):
     j = (i + 1) % 4
     bm.faces.new((vb[i], vb[j], vt[j], vt[i]))
-bmesh.ops.subdivide_edges(bm, edges=bm.edges[:], cuts=5, use_grid_fill=True)
+bmesh.ops.subdivide_edges(bm, edges=bm.edges[:], cuts=4, use_grid_fill=True)
 bm.to_mesh(mesh)
 bm.free()
 basket = bpy.data.objects.new("Basket", mesh)
 scene.collection.objects.link(basket)
 wire = basket.modifiers.new("Wire", "WIREFRAME")
-wire.thickness = 0.022
+wire.thickness = 0.018
 wire.use_even_offset = True
 put(basket, "cart", METAL)
 # a thick rim around the top, and the handle at the back
@@ -151,55 +162,130 @@ for i, (x, y) in enumerate([(-0.58, -0.27), (0.44, -0.27), (-0.58, 0.27), (0.44,
     put(w, "cart", METAL)
 
 # ---------------------------------------------------------------- groceries
+# few and large, each with a shape that says what it is, and warm and light ones side by side
 FOOD_LIFT = []
 
 
-def food(obj, layer, name):
+def food(obj, layer, name, smooth_it=True):
     obj.name = name
-    smooth(obj)
+    if smooth_it:
+        smooth(obj)
     put(obj, layer, FOOD)
     FOOD_LIFT.append(obj)
     return obj
 
 
-# a loaf
-bpy.ops.mesh.primitive_uv_sphere_add(segments=32, ring_count=16, radius=1, location=(0.16, -0.10, 0.86))
-loaf = food(bpy.context.object, "warm", "Loaf")
-loaf.scale = (0.26, 0.15, 0.13)
-loaf.rotation_euler = (0, 0.1, 0.5)
-# a baguette, leaning out of the basket
-bpy.ops.mesh.primitive_uv_sphere_add(segments=32, ring_count=16, radius=1, location=(-0.30, -0.20, 1.12))
+def lathe(name, profile, location, layer, tilt=(0, 0, 0)):
+    """A round object turned from its outline: [profile] is (radius, height) pairs from the bottom up."""
+    mesh = bpy.data.meshes.new(name)
+    bm = bmesh.new()
+    verts = [bm.verts.new((r, 0, z)) for r, z in profile]
+    for a, b in zip(verts, verts[1:]):
+        bm.edges.new((a, b))
+    bm.to_mesh(mesh)
+    bm.free()
+    obj = bpy.data.objects.new(name, mesh)
+    scene.collection.objects.link(obj)
+    screw = obj.modifiers.new("Turn", "SCREW")
+    screw.steps = 48
+    screw.render_steps = 48
+    screw.use_merge_vertices = True
+    obj.location = location
+    obj.rotation_euler = tilt
+    return food(obj, layer, name)
+
+
+# a bottle at the back: body, shoulder, neck and cap
+lathe("Bottle", [(0.0, 0.0), (0.085, 0.0), (0.095, 0.02), (0.095, 0.26), (0.08, 0.31), (0.04, 0.37), (0.034, 0.45),
+                 (0.042, 0.46), (0.042, 0.51), (0.0, 0.51)], (-0.46, 0.20, 0.86), "light", tilt=(0.06, -0.12, 0))
+
+# a milk carton with a gable top and its fin
+mesh = bpy.data.meshes.new("Carton")
+bm = bmesh.new()
+w, d, h, roof = 0.11, 0.11, 0.34, 0.09
+v = [bm.verts.new(c) for c in [(-w, -d, 0), (w, -d, 0), (w, d, 0), (-w, d, 0), (-w, -d, h), (w, -d, h), (w, d, h), (-w, d, h),
+                               (-w, 0, h + roof), (w, 0, h + roof)]]
+for f in [(0, 3, 2, 1), (0, 1, 5, 4), (2, 3, 7, 6), (1, 2, 6, 5), (3, 0, 4, 7), (4, 5, 9, 8), (6, 7, 8, 9), (4, 8, 7), (5, 6, 9)]:
+    bm.faces.new([v[i] for i in f])
+bm.to_mesh(mesh)
+bm.free()
+carton = bpy.data.objects.new("Carton", mesh)
+scene.collection.objects.link(carton)
+carton.location = (-0.12, 0.08, 0.84)
+carton.rotation_euler = (0, 0.08, 0.35)
+carton.modifiers.new("Bevel", "BEVEL").width = 0.008
+food(carton, "light", "Carton", smooth_it=False)
+bpy.ops.mesh.primitive_cube_add(size=1, location=(0, 0, h + roof + 0.025))
+fin = bpy.context.object
+fin.scale = (2 * w, 0.012, 0.05)
+fin.parent = None
+food(fin, "light", "CartonFin", smooth_it=False)
+fin.parent = carton
+fin.matrix_parent_inverse.identity()
+FOOD_LIFT.remove(fin)
+
+# a baguette standing up at the near left corner, leaning back toward the handle
+bpy.ops.mesh.primitive_uv_sphere_add(segments=40, ring_count=24, radius=1, location=(-0.46, -0.20, 1.12))
 baguette = food(bpy.context.object, "warm", "Baguette")
-baguette.scale = (0.07, 0.07, 0.42)
-baguette.rotation_euler = (0.35, -0.55, 0)
-# apples
-for i, (x, y) in enumerate([(0.30, 0.16), (0.12, 0.24)]):
-    bpy.ops.mesh.primitive_uv_sphere_add(segments=32, ring_count=16, radius=0.1, location=(x, y, 0.82 + 0.03 * i))
-    food(bpy.context.object, "warm", f"Apple{i}")
-# a milk carton with a gable top
-bpy.ops.mesh.primitive_cube_add(size=1, location=(-0.30, 0.10, 0.88))
-carton = food(bpy.context.object, "light", "Carton")
-carton.scale = (0.17, 0.17, 0.38)
-carton.rotation_euler = (0, 0, 0.3)
-carton.modifiers.new("Bevel", "BEVEL").width = 0.01
-bpy.ops.mesh.primitive_cone_add(vertices=4, radius1=0.12, depth=0.1, location=(-0.30, 0.10, 1.12), rotation=(0, 0, 0.3 + math.pi / 4))
-food(bpy.context.object, "light", "CartonTop")
-# a bottle
-bpy.ops.mesh.primitive_cylinder_add(vertices=32, radius=0.075, depth=0.34, location=(-0.05, 0.22, 0.86))
-food(bpy.context.object, "light", "Bottle")
-bpy.ops.mesh.primitive_cylinder_add(vertices=24, radius=0.03, depth=0.16, location=(-0.05, 0.22, 1.09))
-food(bpy.context.object, "light", "BottleNeck")
-# greens: a bunch of leaves above the rim
-for i, (x, y, z, s) in enumerate([(0.38, -0.12, 1.02, 0.12), (0.30, -0.22, 1.08, 0.1), (0.44, -0.24, 1.0, 0.09)]):
-    bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=3, radius=s, location=(x, y, z))
-    leaf = food(bpy.context.object, "light", f"Greens{i}")
-    leaf.scale = (1, 0.7, 1.4)
-    d = leaf.modifiers.new("Crinkle", "DISPLACE")
-    d.texture = bpy.data.textures.get("Crinkle") or bpy.data.textures.new("Crinkle", type="CLOUDS")
-    d.texture.noise_scale = 0.05
-    d.strength = 0.03
-bpy.ops.mesh.primitive_cylinder_add(vertices=16, radius=0.03, depth=0.3, location=(0.38, -0.18, 0.85))
-food(bpy.context.object, "light", "Stalk")
+baguette.scale = (0.08, 0.085, 0.44)
+baguette.rotation_euler = (0.18, -0.45, 0)
+
+# a bunch of bananas lying on top at the far right, curved up like a smile and fanned from their stem
+bpy.ops.object.empty_add(location=(0.30, 0.18, 1.12))
+bunch = bpy.context.object
+bunch.name = "Bananas"
+bunch.parent = root
+# turned so the curve faces the camera (the cart itself is turned about 38 degrees away)
+bunch.rotation_euler = (0.0, 0.0, 0.62)
+FOOD_LIFT.append(bunch)
+for i, spread in enumerate((-0.38, 0.0, 0.38)):
+    pts = []
+    for k in range(11):
+        t = k / 10
+        x = -0.26 + 0.52 * t
+        pts.append((x, 0.0, 0.26 * ((x + 0.26) / 0.52) ** 1.7, 0.45 + 0.75 * math.sin(math.pi * min(1, t * 1.15)) ** 0.5))
+    curve = bpy.data.curves.new(f"Banana{i}", "CURVE")
+    curve.dimensions = "3D"
+    curve.bevel_depth = 0.055
+    curve.bevel_resolution = 1
+    curve.use_fill_caps = True
+    sp = curve.splines.new("POLY")
+    sp.points.add(len(pts) - 1)
+    for pt, (x, y, z, r) in zip(sp.points, pts):
+        pt.co = (x, y, z, 1)
+        pt.radius = r
+    obj = bpy.data.objects.new(f"Banana{i}", curve)
+    scene.collection.objects.link(obj)
+    bpy.context.view_layer.objects.active = obj
+    obj.select_set(True)
+    bpy.ops.object.convert(target="MESH")
+    obj.select_set(False)
+    smooth(obj)
+    put(obj, "warm", FOOD)
+    obj.parent = bunch
+    # fanned about the stem end, each a little lower than the one before
+    obj.location = (0, 0.07 * (i - 1), 0.02 * (1 - abs(i - 1)))
+    obj.rotation_euler = (0, spread * 0.45, 0)
+bpy.ops.mesh.primitive_cylinder_add(vertices=12, radius=0.03, depth=0.09, location=(0, 0, 0), rotation=(0, math.pi / 2, 0))
+stem = bpy.context.object
+put(stem, "warm", FOOD)
+stem.parent = bunch
+stem.location = (-0.29, 0, 0.0)
+
+# two apples, each with a stem and a leaf
+for i, (x, y, z) in enumerate([(0.30, -0.20, 1.02), (0.12, -0.26, 0.98)]):
+    bpy.ops.mesh.primitive_uv_sphere_add(segments=32, ring_count=16, radius=0.11, location=(x, y, z))
+    apple = food(bpy.context.object, "warm", f"Apple{i}")
+    apple.scale = (1, 1, 0.88)
+    dent = apple.modifiers.new("Dimple", "SIMPLE_DEFORM")
+    dent.deform_method = "TAPER"
+    dent.factor = -0.25
+    bpy.ops.mesh.primitive_cylinder_add(vertices=8, radius=0.008, depth=0.07, location=(x, y, z + 0.11), rotation=(0.3, 0, 0))
+    food(bpy.context.object, "warm", f"AppleStem{i}", smooth_it=False)
+    bpy.ops.mesh.primitive_uv_sphere_add(segments=16, ring_count=8, radius=1, location=(x + 0.04, y, z + 0.12))
+    leaf = food(bpy.context.object, "light", f"AppleLeaf{i}")
+    leaf.scale = (0.055, 0.025, 0.008)
+    leaf.rotation_euler = (0, -0.5, 0.4)
 
 
 # ---------------------------------------------------------------- motion: a sway and a bob, one loop
@@ -230,12 +316,12 @@ rim.data.energy = 140
 rim.data.size = 1.5
 rim.rotation_euler = (math.radians(-50), 0, math.radians(215))
 
-bpy.ops.object.empty_add(location=(-0.08, 0, 0.62))
+bpy.ops.object.empty_add(location=(-0.05, 0, 0.72))
 aim = bpy.context.object
 aim.name = "Aim"
-bpy.ops.object.camera_add(location=(0, -4.2, 1.9))
+bpy.ops.object.camera_add(location=(0, -4.0, 2.7))
 cam = bpy.context.object
-cam.data.lens = 58
+cam.data.lens = 60
 c = cam.constraints.new("TRACK_TO")
 c.target = aim
 c.track_axis = "TRACK_NEGATIVE_Z"

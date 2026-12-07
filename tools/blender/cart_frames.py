@@ -16,7 +16,7 @@ from PIL import Image
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "out")
 RES = os.path.join(HERE, "..", "..", "app", "src", "main", "res", "drawable-nodpi")
-SIZE = 320
+SIZE = 384
 
 
 def load(path):
