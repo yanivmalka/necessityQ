@@ -25,6 +25,10 @@ val signingProps = Properties().apply {
 fun signingValue(env: String, prop: String): String? =
     System.getenv(env)?.takeIf { it.isNotBlank() } ?: signingProps.getProperty(prop)
 
+// The Google Play build (`-Pstore=play`, an AAB from "Build APK" with "play_bundle"): updated by the store, so it has no
+// self-update and no REQUEST_INSTALL_PACKAGES (src/play/AndroidManifest.xml removes it). The APK of GitHub Releases is the default.
+val playStore = (findProperty("store") as String?) == "play"
+
 val ciVersionCode = System.getenv("VERSION_CODE")?.toIntOrNull()
 // The release line (major.minor) lives in version.txt at the repo root; the last number is the build.
 // version.txt: line 1 = the release line (major.minor), line 2 = the build number at which that line started,
@@ -44,6 +48,7 @@ android {
         versionCode = ciVersionCode ?: 1
         versionName = "$versionLine.${if (ciVersionCode != null) maxOf(ciVersionCode - versionBase, 0) else 0}"
         buildConfigField("boolean", "FIREBASE_CONFIGURED", firebaseConfigured.toString())
+        buildConfigField("boolean", "PLAY_STORE", playStore.toString())
         // AdMob: Google's public sample IDs until the real ones are set (CI: ADMOB_APP_ID, ADMOB_BANNER_UNIT_ID), so a build
         // always shows test ads and never counts a real impression or click by mistake.
         val admobAppId = System.getenv("ADMOB_APP_ID")?.takeIf { it.isNotBlank() } ?: "ca-app-pub-3940256099942544~3347511713"
@@ -72,6 +77,11 @@ android {
             // google-services.json lists only the release package, so keep it for debug builds too
             if (!firebaseConfigured) applicationIdSuffix = ".debug"
         }
+    }
+
+    if (playStore) {
+        // merged over the main manifest in the release build: takes the install permission out
+        sourceSets.getByName("release").manifest.srcFile("src/play/AndroidManifest.xml")
     }
 
     compileOptions {
@@ -133,6 +143,10 @@ dependencies {
     // CameraX hands back ListenableFuture (camera provider, torch) but keeps Guava off the compile classpath
     implementation(libs.guava)
     implementation(libs.play.services.ads)
+    // the "no ads" subscription (Google Play Billing)
+    implementation(libs.billing)
+    // knowing a supermarket was entered while the app is closed (geofences)
+    implementation(libs.play.services.location)
 
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.coroutines.play.services)

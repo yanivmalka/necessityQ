@@ -73,6 +73,8 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         AdsConsent.gather(this)
+        // the "no ads" subscription: what the account owns, and the plans Play offers
+        app.necessityq.platform.Billing.start(this)
         setContent {
             val bright by vm.brightTheme.collectAsStateWithLifecycle()
             val palette by vm.palette.collectAsStateWithLifecycle()

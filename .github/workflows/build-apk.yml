@@ -12,6 +12,10 @@ on:
         description: "Full lint report (about a minute longer)"
         type: boolean
         default: false
+      play_bundle:
+        description: "Also build the Google Play bundle (AAB, no self-update)"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -83,6 +87,23 @@ jobs:
           else
             ./gradlew :app:assembleRelease --stacktrace
           fi
+
+      # The Google Play build: the same version, as an AAB, with no self-update and no install permission (-Pstore=play)
+      - name: Build Play bundle
+        if: inputs.play_bundle
+        env:
+          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+        run: |
+          ./gradlew :app:bundleRelease -Pstore=play --stacktrace
+          cp app/build/outputs/bundle/release/app-release.aab necessityQ-play-${{ env.VERSION_CODE }}.aab
+
+      - uses: actions/upload-artifact@v4
+        if: inputs.play_bundle
+        with:
+          name: necessityQ-play-aab
+          path: necessityQ-play-${{ env.VERSION_CODE }}.aab
 
       - name: Rename APK
         run: cp app/build/outputs/apk/release/app-release.apk necessityQ-${{ env.VERSION_CODE }}.apk

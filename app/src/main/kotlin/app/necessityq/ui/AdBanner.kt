@@ -34,6 +34,8 @@ import com.google.android.gms.ads.AdSize
 import com.google.android.gms.ads.AdView
 import com.google.android.gms.ads.LoadAdError
 import com.google.android.gms.ads.MobileAds
+import com.google.android.gms.ads.RequestConfiguration
+import com.google.ads.mediation.admob.AdMobAdapter
 import kotlin.concurrent.thread
 
 /**
@@ -42,6 +44,37 @@ import kotlin.concurrent.thread
  */
 object AdsFree {
     var active by mutableStateOf(false)
+}
+
+/** How ads are requested for this household ([app.necessityq.domain.AdAudience]); set from the family profiles. */
+object AdsAudience {
+    var current by mutableStateOf(app.necessityq.domain.AdAudience.ADULTS)
+        private set
+
+    fun update(audience: app.necessityq.domain.AdAudience) {
+        if (audience == current) return
+        current = audience
+        val rating = when (audience.maxRating) {
+            app.necessityq.domain.AdAudience.MaxRating.G -> RequestConfiguration.MAX_AD_CONTENT_RATING_G
+            app.necessityq.domain.AdAudience.MaxRating.PG -> RequestConfiguration.MAX_AD_CONTENT_RATING_PG
+            app.necessityq.domain.AdAudience.MaxRating.T -> RequestConfiguration.MAX_AD_CONTENT_RATING_T
+            app.necessityq.domain.AdAudience.MaxRating.MA -> RequestConfiguration.MAX_AD_CONTENT_RATING_MA
+        }
+        runCatching {
+            MobileAds.setRequestConfiguration(
+                MobileAds.getRequestConfiguration().toBuilder().setMaxAdContentRating(rating).build(),
+            )
+        }
+    }
+
+    /** An ad request in step with [current]: "npa" asks AdMob for an ad that is not personalized. */
+    fun request(): AdRequest {
+        val builder = AdRequest.Builder()
+        if (current.nonPersonalized) {
+            builder.addNetworkExtrasBundle(AdMobAdapter::class.java, android.os.Bundle().apply { putString("npa", "1") })
+        }
+        return builder.build()
+    }
 }
 
 /** Stands where an ad would be while there is no real one (no consent yet, or none came): a sample, with the way to remove ads. */
@@ -58,14 +91,48 @@ private fun SampleAd(underStatusBar: Boolean = true) {
         Text("מודעה לדוגמה", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         TextButton(onClick = { info = true }) { Text("בלי פרסומות") }
     }
-    if (info) {
-        AlertDialog(
-            onDismissRequest = { info = false },
-            title = { Text("מנוי בלי פרסומות") },
-            text = { Text("המנוי מסיר את המודעות, ובהמשך יכלול עוד יכולות. הוא עדיין בבנייה, ויופיע כאן כשיהיה מוכן.") },
-            confirmButton = { TextButton(onClick = { info = false }) { Text("הבנתי") } },
-        )
+    if (info) NoAdsDialog(onDismiss = { info = false })
+}
+
+/** The "בלי פרסומות" plans from Google Play, one tap each to buy; a build Play does not know says where to get it. */
+@Composable
+fun NoAdsDialog(onDismiss: () -> Unit) {
+    val activity = LocalContext.current.let { c ->
+        var x: Context? = c
+        while (x is android.content.ContextWrapper && x !is android.app.Activity) x = x.baseContext
+        x as? android.app.Activity
     }
+    val plans = app.necessityq.platform.Billing.plans
+    val ready = app.necessityq.platform.Billing.ready
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("מנוי בלי פרסומות") },
+        text = {
+            androidx.compose.foundation.layout.Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("המנוי מסיר את המודעות בכל הטלפונים של חשבון Google שלכם.")
+                when {
+                    !ready -> Text("טוען את המחירים מ-Google Play…", style = MaterialTheme.typography.bodySmall)
+                    plans.isEmpty() -> Text(
+                        "המנוי זמין בגרסה של האפליקציה מחנות Google Play.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    else -> plans.forEach { plan ->
+                        androidx.compose.material3.OutlinedButton(
+                            onClick = { if (activity != null) { app.necessityq.platform.Billing.buy(activity, plan); onDismiss() } },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            androidx.compose.foundation.layout.Column {
+                                Text(plan.label)
+                                plan.trialLabel?.let { Text(it, style = MaterialTheme.typography.labelSmall) }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("סגירה") } },
+    )
 }
 
 /** Starts the ads SDK off the main thread (as Google recommends); called once, after the consent allows ads. */
@@ -90,7 +157,8 @@ fun AdBanner(modifier: Modifier = Modifier) {
         val width = maxWidth.value.toInt().coerceAtLeast(320)
         val size = remember(width) { AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(context, width) }
         var failed by remember { mutableStateOf(false) }
-        val view = remember(size) {
+        val audience = AdsAudience.current
+        val view = remember(size, audience) {
             AdView(context).apply {
                 setAdSize(size)
                 adUnitId = BuildConfig.ADMOB_BANNER_UNIT_ID
@@ -98,7 +166,7 @@ fun AdBanner(modifier: Modifier = Modifier) {
                     override fun onAdLoaded() { failed = false }
                     override fun onAdFailedToLoad(error: LoadAdError) { failed = true }
                 }
-                loadAd(AdRequest.Builder().build())
+                loadAd(AdsAudience.request())
             }
         }
         DisposableEffect(view) {

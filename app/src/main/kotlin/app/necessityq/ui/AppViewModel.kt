@@ -867,6 +867,15 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
         .catch { emit(null) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
+    init {
+        // children in the family profiles: ads are not personalized and suit a family (AdAudience)
+        viewModelScope.launch {
+            loadedMeals.collect { d ->
+                if (d != null) AdsAudience.update(app.necessityq.domain.AdAudience.of(d.members, java.time.LocalDate.now()))
+            }
+        }
+    }
+
     val meals: StateFlow<MealData> = loadedMeals
         .map { it ?: MealData() }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), MealData())
@@ -3155,6 +3164,8 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun checkForUpdates(manual: Boolean) {
+        // the Google Play build is updated by the store, never by downloading an APK (Play's policy)
+        if (BuildConfig.PLAY_STORE) return
         if (_update.value is UpdateState.Checking || _update.value is UpdateState.Downloading) return
         lastUpdateCheck = System.currentTimeMillis()
         _update.value = UpdateState.Checking

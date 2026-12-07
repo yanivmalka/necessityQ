@@ -416,6 +416,8 @@ fun ProfileAvatar(name: String, photo: String?, size: androidx.compose.ui.unit.D
 
 @Composable
 fun UpdateCard(vm: AppViewModel) {
+    // the Google Play build is updated by the store
+    if (app.necessityq.BuildConfig.PLAY_STORE) return
     val context = LocalContext.current
     val state by vm.update.collectAsStateWithLifecycle()
     val autoCheck by vm.autoCheckUpdates.collectAsStateWithLifecycle()
