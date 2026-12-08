@@ -1,5 +1,7 @@
 package app.necessityq.domain
 
+import kotlinx.coroutines.withTimeoutOrNull
+
 /** One exchange of a voice conversation: what was said, and what the assistant answered. */
 data class VoiceExchange(val said: String, val answer: String)
 
@@ -56,14 +58,14 @@ data class VoiceTurn(val actions: List<VoiceAction>, val reply: String, val end:
  * Why the model could not answer, so the assistant says what is wrong instead of a bare "not available" (#125).
  * [spoken] is said to the household.
  */
-enum class VoiceBrainProblem(val spoken: String) {
-    OFFLINE("אין חיבור לאינטרנט"),
-    SLOW("העוזר החכם לא ענה בזמן"),
-    LIMIT("נגמרה המכסה היומית של העוזר החכם"),
-    NOT_SET_UP("העוזר החכם עוד לא הוגדר בשרת"),
-    NOT_SIGNED_IN("צריך להיות מחוברים לחשבון"),
-    NOT_MEMBER("החשבון לא מחובר לבית הזה"),
-    FAILED("העוזר החכם נתקל בתקלה"),
+enum class VoiceBrainProblem(val spoken: String, val actionable: Boolean) {
+    OFFLINE("ואין חיבור לאינטרנט", true),
+    SLOW("העוזר החכם לא ענה בזמן", false),
+    LIMIT("ונגמרה המכסה היומית של ההבנה החכמה", true),
+    NOT_SET_UP("העוזר החכם עוד לא הוגדר בשרת", false),
+    NOT_SIGNED_IN("וצריך להיות מחוברים לחשבון", true),
+    NOT_MEMBER("והחשבון לא מחובר לבית הזה", true),
+    FAILED("העוזר החכם נתקל בתקלה", false),
 }
 
 /** Thrown by a [VoiceBrain] that could not ask the model, with the reason. */
@@ -159,6 +161,13 @@ class VoiceConversation(
     /** Precise mode (a setting): what is added is asked about until its kind, brand and amount are known. */
     private val precise: () -> Boolean = { false },
     private val people: () -> Double = { 0.0 },
+    /** The time now, for small talk ("מה השעה?"). */
+    private val now: () -> java.time.LocalDateTime = { java.time.LocalDateTime.now() },
+    /**
+     * The longest the household waits for the model. Past it, the phone answers by itself: a voice assistant that
+     * keeps the household waiting is not a conversation.
+     */
+    private val brainWaitMs: Long = BRAIN_WAIT_MS,
 ) {
     private val history = ArrayDeque<VoiceExchange>()
     private var previous: VoiceCommand? = null
@@ -234,9 +243,16 @@ class VoiceConversation(
         if (asked is Pending.HowMany) howMany(asked.name, sentence)?.let { return it }
         // "תכבה את המבצעים", "תפעיל מצב מדויק": a setting named clearly is changed at once
         VoiceSettings.parse(sentence)?.let { (setting, on) -> changeSetting(setting, on)?.let { return VoiceReply(it) } }
+        // "ספר לי על עצמך", "מה שלומך", "מה השעה": answered at once on the phone, and a question asked before still waits
+        VoiceSmallTalk.answer(sentence, now(), ops.lines().count { it.status == LineStatus.NEEDED }, ops.shopping())?.let {
+            pending = asked
+            return VoiceReply(it)
+        }
         // free talk ("אממ תוסיף חלב, לא רגע, בעצם לחם כי באים אורחים") is the model's to understand: what is asked,
-        // what is only thought aloud or said to someone else, and what to leave
-        if (model != null && VoiceCommands.isTalk(sentence)) ask(model, sentence)?.let { return apply(it) }
+        // what is only thought aloud or said to someone else, and what to leave. A long sentence that is only a
+        // long command ("אני צריך חלב ושני לחמים וגם ביצים ועגבניות") is done on the phone, at once.
+        val talk = VoiceCommands.isTalk(sentence, byLength = false)
+        if (model != null && talk) ask(model, sentence)?.let { return apply(it) }
         // without the model, the last thing said after a correction counts
         val command = VoiceCommands.parse(VoiceCommands.lastSaid(sentence), previous)
             ?: if (asked != null && HebrewText.matchKey(sentence) in bareYes) VoiceCommand.Yes else null
@@ -290,7 +306,7 @@ class VoiceConversation(
                 .any { QuickAddIntent.needsReading(it, ops.known()) }
             else -> false
         }
-        if (unclear && model != null && !VoiceCommands.isTalk(sentence)) ask(model, sentence)?.let { return apply(it) }
+        if (unclear && model != null && !talk) ask(model, sentence)?.let { return apply(it) }
         return when (command) {
             // the model could not read words that are not a known product ("אוסף חלב"): asked, not written as they are
             is VoiceCommand.Add -> if (brainFailed) addClear(command) else add(command)
@@ -305,7 +321,8 @@ class VoiceConversation(
     /** The model's answer to [sentence], or null (with [brainFailed] and [brainProblem] set) when it gave none. */
     private suspend fun ask(model: VoiceBrain, sentence: String): VoiceTurn? {
         val turn = try {
-            model.understand(householdId, sentence, stateForModel(), history.toList(), people())
+            withTimeoutOrNull(brainWaitMs) { model.understand(householdId, sentence, stateForModel(), history.toList(), people()) }
+                ?: throw VoiceBrainUnavailable(VoiceBrainProblem.SLOW)
         } catch (e: VoiceBrainUnavailable) {
             brainProblem = e.problem
             null
@@ -717,15 +734,17 @@ class VoiceConversation(
         settings = ops.settings().mapNotNull { (key, on) -> VoiceSettings.byKey(key)?.let { VoiceSettingState(key, it.label, on) } },
     )
 
-    private companion object {
-        const val HISTORY = 6
-        const val MAX_LINES_FOR_MODEL = 80
-        const val MAX_RECIPES_FOR_MODEL = 40
-        const val MAX_USUALS_FOR_MODEL = 40
+    companion object {
+        /** How long the model is waited for before the phone answers by itself. */
+        const val BRAIN_WAIT_MS = 5_000L
+        private const val HISTORY = 6
+        private const val MAX_LINES_FOR_MODEL = 80
+        private const val MAX_RECIPES_FOR_MODEL = 40
+        private const val MAX_USUALS_FOR_MODEL = 40
         /** After a question, the verb alone is a yes ("להוסיף?" → "תוסיף"). */
-        val bareYes = listOf("תוסיף", "תוסיפי", "הוסף", "הוסיפי", "תכניס", "תכניסי", "תרשום", "תרשמי", "תמחק", "תמחקי", "תנקה", "תנקי", "תסיים", "תסיימי", "סיים")
+        private val bareYes = listOf("תוסיף", "תוסיפי", "הוסף", "הוסיפי", "תכניס", "תכניסי", "תרשום", "תרשמי", "תמחק", "תמחקי", "תנקה", "תנקי", "תסיים", "תסיימי", "סיים")
             .map(HebrewText::matchKey).toSet()
-        val units = mapOf(
+        private val units = mapOf(
             "piece" to QuantityUnit.PIECE, "package" to QuantityUnit.PACKAGE, "kilogram" to QuantityUnit.KILOGRAM,
             "gram" to QuantityUnit.GRAM, "liter" to QuantityUnit.LITER, "milliliter" to QuantityUnit.MILLILITER,
         )
@@ -736,17 +755,26 @@ class VoiceConversation(
 object VoiceReplies {
     const val GREETING = "כן? מה להוסיף לרשימה?"
     const val NOT_UNDERSTOOD = "לא הבנתי. אפשר להגיד למשל: תוסיף חלב ושני לחמים."
-    const val NOT_AVAILABLE = "לא הבנתי, והעוזר החכם לא זמין כרגע. אפשר להגיד למשל: תוסיף חלב."
+    const val NOT_AVAILABLE = "לא הבנתי את זה. אפשר להגיד למשל: תוסיף חלב, קניתי לחם, מה ברשימה, או עזרה."
 
-    /** Not understood, and the model could not help: with the reason when known ("אין חיבור לאינטרנט"). */
+    /**
+     * Not understood, and the model could not help. The reason is said only when the household can do something
+     * about it ("אין חיבור לאינטרנט"); a slow or failed model is not the household's problem to hear about.
+     */
     fun notAvailable(problem: VoiceBrainProblem?): String =
-        if (problem == null) NOT_AVAILABLE else "לא הבנתי, והעוזר החכם לא זמין: ${problem.spoken}. אפשר להגיד למשל: תוסיף חלב."
+        problem?.takeIf { it.actionable }?.let { "לא הבנתי את זה, ${it.spoken}. אפשר להגיד למשל: תוסיף חלב, או מה ברשימה." }
+            ?: NOT_AVAILABLE
 
     /** Words the model could not read, offered back before they are written on the list. */
     fun unsure(heard: List<String>, problem: VoiceBrainProblem?): String {
-        val why = problem?.let { " (${it.spoken})" }.orEmpty()
+        val why = problem?.takeIf { it.actionable }?.let { ", ${it.spoken}" }.orEmpty()
         return "לא הבנתי בוודאות: ${heard.joinToString(", ")}$why. להוסיף כך?"
     }
+
+    private val hellos = listOf("בוקר טוב.", "צהריים טובים.", "ערב טוב.", "שלום.")
+
+    /** True for an opening line ([greeting]), so a new conversation does not stack one on another left unanswered. */
+    fun isGreeting(text: String): Boolean = text == GREETING || hellos.any { text.startsWith("$it ") }
     const val WHAT_ELSE = "מה עוד?"
     /** In the conversation the model is shown: a sentence that was not said to the assistant, left alone. */
     const val NOT_FOR_ME = "(לא נאמר לי, לא עשיתי כלום)"
@@ -873,10 +901,10 @@ object VoiceReplies {
     fun greeting(lines: List<ListLine>, shopping: Boolean, hour: Int): String {
         val needed = lines.count { it.status == LineStatus.NEEDED }
         val hello = when (hour) {
-            in 5..11 -> "בוקר טוב."
-            in 12..16 -> "צהריים טובים."
-            in 17..21 -> "ערב טוב."
-            else -> "שלום."
+            in 5..11 -> hellos[0]
+            in 12..16 -> hellos[1]
+            in 17..21 -> hellos[2]
+            else -> hellos[3]
         }
         val now = when {
             shopping && needed == 0 -> "הכול נקנה. כדי לסיים, להגיד סיימתי לקנות."

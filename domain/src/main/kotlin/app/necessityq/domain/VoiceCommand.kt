@@ -323,7 +323,7 @@ object VoiceCommands {
             }
         }
 
-        val parts = resolvePronouns(split(rest.filterNot { HebrewText.matchKey(it) in fillers }), previous)
+        val parts = resolvePronouns(split(joined(rest).filterNot { HebrewText.matchKey(it) in fillers }), previous)
         if (parts.isEmpty()) return null
         // "אין חלב" is missing milk, but "אין לי מושג" names no product: only known products are read so
         if (verbIndex >= 0 && HebrewText.matchKey(words[verbIndex]) == NONE && parts.any { QuickAddIntent.needsReading(it, emptyList()) }) return null
@@ -391,14 +391,15 @@ object VoiceCommands {
      * themself ("לא רגע, בעצם"), gives a reason or an exception ("כי באים אורחים", "חוץ מהלחם"), mixes two kinds
      * of change ("קניתי חלב ותוסיף לחם"), or just talks at length. Such a sentence is for the model to understand
      * (what is asked, what to leave), not for the phone's word-by-word reading. Short whole commands ("מה ברשימה",
-     * "זהו", "כן") are never talk.
+     * "זהו", "כן") are never talk. [byLength] false: length alone does not make talk (a long list of products is
+     * still a command the phone can do at once).
      */
-    fun isTalk(sentence: String): Boolean {
+    fun isTalk(sentence: String, byLength: Boolean = true): Boolean {
         val tokens = HebrewText.clean(sentence).replace(Regex("[.!?,]"), " ").split(' ').filter { it.isNotBlank() }
         if (tokens.isEmpty()) return false
         val keys = tokens.map(HebrewText::matchKey)
         if (whole.containsKey(keys.joinToString(" "))) return false
-        if (keys.size > SHORT_COMMAND) return true
+        if (byLength && keys.size > SHORT_COMMAND) return true
         val plain = usualWords.fold(" " + keys.joinToString(" ") + " ") { t, w -> t.replace(" $w ", " ") }.split(' ').filter { it.isNotBlank() }
         if (plain.any { it in hesitations || it in talkWords }) return true
         if (corrections.any { c -> keys.windowed(c.size).any { it == c } }) return true
@@ -474,6 +475,14 @@ object VoiceCommands {
      * "וניל" stays. Names said one after another with no word between them, as speech recognition writes them
      * ("חלב לחם ביצים"), are cut where each is a product of the catalogue ([byProducts]).
      */
+    /** "לחמים וגם ביצים": "וגם" between products parts them, before it is dropped with the other filler words. */
+    private fun joined(words: List<String>): List<String> = words.mapIndexed { i, w ->
+        val next = words.getOrNull(i + 1)?.let(HebrewText::matchKey)
+        if (next == ALSO && !w.endsWith(",")) "$w," else w
+    }
+
+    private val ALSO = HebrewText.matchKey("וגם")
+
     private fun split(words: List<String>): List<String> {
         val parts = mutableListOf<MutableList<String>>(mutableListOf())
         words.forEachIndexed { i, raw ->

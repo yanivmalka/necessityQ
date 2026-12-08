@@ -289,15 +289,83 @@ class VoiceConversationTest {
     @Test
     fun `when the model can't be reached, the reason is said (#125)`() = runBlocking {
         val talk = VoiceConversation("h", FakeList(), DownBrain(VoiceBrainProblem.SLOW))
-        val text = talk.respond("מה להכין לארוחת ערב?").text
-        assertTrue(text, text.contains(VoiceBrainProblem.SLOW.spoken))
+        // a slow model is not the household's to hear about: the phone's own answer, with what can be said
+        assertEquals(VoiceReplies.NOT_AVAILABLE, talk.respond("מה להכין לארוחת ערב?").text)
+        // what the household can fix is said
+        val offline = VoiceConversation("h", FakeList(), DownBrain(VoiceBrainProblem.OFFLINE)).respond("מה להכין לארוחת ערב?").text
+        assertTrue(offline, offline.contains("אין חיבור לאינטרנט"))
         // an error nobody expected is a failure too, not a crash
         val broken = object : VoiceBrain {
             override suspend fun understand(householdId: String, sentence: String, state: VoiceState, history: List<VoiceExchange>, people: Double): VoiceTurn? =
                 error("boom")
         }
         val failed = VoiceConversation("h", FakeList(), broken).respond("מה להכין לארוחת ערב?").text
-        assertTrue(failed, failed.contains(VoiceBrainProblem.FAILED.spoken))
+        assertEquals(VoiceReplies.NOT_AVAILABLE, failed)
+    }
+
+    /** A model that takes its time, and says whether it was asked. */
+    private class SlowBrain(private val ms: Long) : VoiceBrain {
+        var asked = 0
+        override suspend fun understand(householdId: String, sentence: String, state: VoiceState, history: List<VoiceExchange>, people: Double): VoiceTurn? {
+            asked++
+            kotlinx.coroutines.delay(ms)
+            return VoiceTurn(emptyList(), "תשובה מאוחרת", end = false)
+        }
+    }
+
+    @Test
+    fun `a slow model is not waited for, the phone answers by itself`() = runBlocking {
+        val brain = SlowBrain(60_000)
+        val talk = VoiceConversation("h", FakeList(), brain, brainWaitMs = 50)
+        val start = System.currentTimeMillis()
+        val reply = talk.respond("מה להכין לארוחת ערב?")
+        assertTrue(System.currentTimeMillis() - start < 5_000)
+        assertEquals(VoiceReplies.NOT_AVAILABLE, reply.text)
+        assertEquals(1, brain.asked)
+    }
+
+    @Test
+    fun `small talk is answered at once, without the model`() = runBlocking {
+        val brain = SlowBrain(60_000)
+        val list = FakeList("חלב", "לחם")
+        val at = java.time.LocalDateTime.of(2026, 12, 8, 16, 29)
+        val talk = VoiceConversation("h", list, brain, now = { at })
+        val about = talk.respond("ספר לי על עצמך").text
+        assertTrue(about, about.startsWith("אני העוזר הקולי"))
+        assertEquals("מצוין, תודה ששאלת. ברשימה 2 פריטים. מה להוסיף?", talk.respond("מה שלומך?").text)
+        assertEquals("השעה 16:29. מה להוסיף לרשימה?", talk.respond("מה השעה").text)
+        assertEquals("היום יום שלישי, 8 בדצמבר. מה להוסיף לרשימה?", talk.respond("איזה יום היום?").text)
+        assertEquals("היי! מה להוסיף לרשימה?", talk.respond("היי").text)
+        assertTrue(talk.respond("תספר לי בדיחה").text.contains("?"))
+        assertEquals(0, brain.asked)
+        assertEquals(listOf("חלב", "לחם"), list.open())
+    }
+
+    @Test
+    fun `small talk does not drop the question asked before it`() = runBlocking {
+        val list = FakeList()
+        val talk = VoiceConversation("h", list, brain = null)
+        talk.respond("יש חלב ברשימה?")
+        talk.respond("מה שלומך")
+        talk.respond("כן")
+        assertEquals(listOf("חלב"), list.open())
+    }
+
+    @Test
+    fun `a long sentence of known products is done on the phone, without the model`() = runBlocking {
+        val brain = SlowBrain(60_000)
+        val list = FakeList()
+        val talk = VoiceConversation("h", list, brain)
+        talk.respond("אני צריך חלב ושני לחמים וגם ביצים ועגבניות ומלפפונים ובננות")
+        assertEquals(0, brain.asked)
+        assertEquals(listOf("חלב", "לחמים", "ביצים", "עגבניות", "מלפפונים", "בננות"), list.open())
+    }
+
+    @Test
+    fun `a new opening line is told from an answer`() {
+        assertTrue(VoiceReplies.isGreeting(VoiceReplies.greeting(emptyList(), shopping = false, hour = 13)))
+        assertTrue(VoiceReplies.isGreeting(VoiceReplies.GREETING))
+        assertFalse(VoiceReplies.isGreeting("הוספתי חלב. מה עוד?"))
     }
 
     @Test
