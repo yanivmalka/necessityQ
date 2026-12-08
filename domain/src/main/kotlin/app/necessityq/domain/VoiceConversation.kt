@@ -29,8 +29,11 @@ data class VoiceState(
     val settings: List<VoiceSettingState> = emptyList(),
 )
 
-/** A setting as the model is told about it: its key (for the action), its name, and whether it is on. */
-data class VoiceSettingState(val key: String, val label: String, val on: Boolean)
+/**
+ * A setting as the model is told about it: its key (for the action), its name, whether it is on, and what it does
+ * ([about], to explain it when asked).
+ */
+data class VoiceSettingState(val key: String, val label: String, val on: Boolean, val about: String = "")
 
 /**
  * One thing the model asked to do (functions/src/voice.ts). For the list kinds, [item] names the product (for
@@ -40,6 +43,10 @@ data class VoiceSettingState(val key: String, val label: String, val on: Boolean
 data class VoiceAction(val kind: Kind, val item: InterpretedItem, val text: String? = null) {
     enum class Kind {
         ADD, BOUGHT, REMOVE, MISSING, QUANTITY, NOTE, FAVORITE,
+        /** A line back to plain "to buy": not bought, not missing. */
+        REOPEN,
+        /** A line no longer a favourite. */
+        UNFAVORITE,
         START_SHOPPING, FINISH_SHOPPING, CLEAR_BOUGHT, CLEAR_LIST, OPEN, RECIPE,
         /** Turn a setting on or off; [text] is its [VoiceSetting.key]. */
         SETTING_ON, SETTING_OFF,
@@ -190,6 +197,12 @@ class VoiceConversation(
         data class Shopping(val was: Boolean) : Step
         data class Recipe(val dish: Dish) : Step
         data class Setting(val key: String, val was: Boolean) : Step
+        /** Marked bought before, now to buy again: undone by marking it bought. */
+        data class Reopened(val line: ListLine) : Step
+        /** In the recycle bin before, now back on the list. */
+        data class Restored(val line: ListLine) : Step
+        /** Missing before, now not. */
+        data class Unmissed(val line: ListLine) : Step
     }
 
     val canUndo: Boolean get() = undoSteps.isNotEmpty()
@@ -232,6 +245,8 @@ class VoiceConversation(
         brainFailed = false
         // "כמה ביצים?" answered with an amount alone ("שתיים", "12", "שתי חבילות")
         if (asked is Pending.HowMany) howMany(asked.name, sentence)?.let { return it }
+        // "מה זה מצב מדויק?", "המבצעים מופעלים?", "אילו הגדרות יש?": answered from the settings themselves
+        VoiceSettings.question(sentence)?.let { q -> settingAnswer(q)?.let { return VoiceReply(it) } }
         // "תכבה את המבצעים", "תפעיל מצב מדויק": a setting named clearly is changed at once
         VoiceSettings.parse(sentence)?.let { (setting, on) -> changeSetting(setting, on)?.let { return VoiceReply(it) } }
         // free talk ("אממ תוסיף חלב, לא רגע, בעצם לחם כי באים אורחים") is the model's to understand: what is asked,
@@ -272,7 +287,10 @@ class VoiceConversation(
             VoiceCommand.FinishShopping, VoiceCommand.ClearBought, VoiceCommand.ClearList -> return askFirst(command)
             VoiceCommand.WeekList -> return weekList()
             is VoiceCommand.SetQuantity -> setQuantity(command)?.let { return it }
-            is VoiceCommand.Favorite -> favorite(command.names)?.let { return it }
+            is VoiceCommand.Favorite -> favorite(command.names, command.on)?.let { return it }
+            is VoiceCommand.Reopen -> reopen(command.names, cancel = false)?.let { return it }
+            is VoiceCommand.Cancel -> reopen(command.names, cancel = true)?.let { return it }
+            is VoiceCommand.Note -> note(command)?.let { return it }
             is VoiceCommand.AddRecipe -> recipe(command.name)?.let { return it }
             else -> Unit
         }
@@ -280,7 +298,8 @@ class VoiceConversation(
         // the model is asked when the phone did not follow, heard words that are not a product it knows,
         // or named lines that are not on the list ("תוריד את כל הירקות": a group, not a line called so)
         val unclear = when (command) {
-            null, is VoiceCommand.SetQuantity, is VoiceCommand.Favorite, is VoiceCommand.AddRecipe -> true
+            null, is VoiceCommand.SetQuantity, is VoiceCommand.Favorite, is VoiceCommand.AddRecipe,
+            is VoiceCommand.Reopen, is VoiceCommand.Cancel, is VoiceCommand.Note -> true
             // precise mode: the model asks the kind, brand and amount that were not said, before adding
             is VoiceCommand.Add -> precise() || command.entries.any { QuickAddIntent.needsReading(it, ops.known()) }
             is VoiceCommand.Bought -> VoiceCommands.resolve(command.names, ops.lines().filter { it.status == LineStatus.NEEDED }).notFound.isNotEmpty()
@@ -297,6 +316,9 @@ class VoiceConversation(
             is VoiceCommand.Bought, is VoiceCommand.Remove, is VoiceCommand.Missing -> change(command)
             is VoiceCommand.SetQuantity -> VoiceReply(VoiceReplies.notFound(listOf(command.name)))
             is VoiceCommand.Favorite -> VoiceReply(VoiceReplies.notFound(command.names))
+            is VoiceCommand.Reopen -> VoiceReply(VoiceReplies.notFound(command.names))
+            is VoiceCommand.Cancel -> VoiceReply(VoiceReplies.notFound(command.names))
+            is VoiceCommand.Note -> VoiceReply(VoiceReplies.NOTE_HOW)
             is VoiceCommand.AddRecipe -> VoiceReply(VoiceReplies.noRecipe(command.name))
             else -> VoiceReply(if (model == null || command != null) VoiceReplies.NOT_UNDERSTOOD else VoiceReplies.notAvailable(brainProblem))
         }
@@ -381,6 +403,19 @@ class VoiceConversation(
         val step = Step.Setting(setting.key, was)
         if (steps != null) steps += step else undoSteps.addLast(listOf(step))
         return VoiceReplies.setting(setting.label, on)
+    }
+
+    /** The answer to a question about the settings; null when it names one this app does not let the assistant change. */
+    private fun settingAnswer(q: VoiceSettings.Question): String? {
+        val now = ops.settings()
+        return when (q) {
+            is VoiceSettings.Question.About -> now[q.setting.key]?.let { VoiceReplies.settingAbout(q.setting, it) }
+            is VoiceSettings.Question.IsOn -> now[q.setting.key]?.let { VoiceReplies.settingState(q.setting.label, it) }
+            is VoiceSettings.Question.Which -> {
+                val known = now.mapNotNull { (key, on) -> VoiceSettings.byKey(key)?.let { it to on } }
+                VoiceReplies.settings(known, q.on)
+            }
+        }
     }
 
     /** The amount answering "כמה [name]?", set on its line; null when [sentence] is not an amount of it. */
@@ -512,17 +547,95 @@ class VoiceConversation(
         return VoiceReply(VoiceReplies.quantity(line.displayName, quantity))
     }
 
-    private suspend fun favorite(names: List<String>): VoiceReply? {
+    private suspend fun favorite(names: List<String>, on: Boolean = true): VoiceReply? {
         val r = VoiceCommands.resolve(names, ops.lines().filter { it.status != LineStatus.REMOVED })
         if (r.lines.isEmpty()) return null
         val now = ops.favorites()
         val steps = r.lines.map { line ->
-            ops.setFavorite(line.itemId, true)
+            ops.setFavorite(line.itemId, on)
             Step.Favorite(line.itemId, was = line.itemId in now)
         }
         undoSteps.addLast(steps)
-        previous = VoiceCommand.Favorite(r.lines.map { it.displayName })
-        return VoiceReply(VoiceReplies.favorite(r.lines.map { it.displayName }, r.notFound))
+        previous = VoiceCommand.Favorite(r.lines.map { it.displayName }, on)
+        val shown = r.lines.map { it.displayName }
+        return VoiceReply(if (on) VoiceReplies.favorite(shown, r.notFound) else VoiceReplies.unfavorite(shown, r.notFound))
+    }
+
+    /**
+     * "לא קניתי את החלב", "מצאתי ביצים", "תחזיר את הלחם לרשימה": each line named back to plain "to buy" (not bought,
+     * not missing, out of the recycle bin). [cancel] ("תבטל את החלב"): a line with no such mark is taken off the list
+     * instead. Null when no line was found (then the model may know better).
+     */
+    private suspend fun reopen(names: List<String>, cancel: Boolean): VoiceReply? {
+        val lines = ops.lines()
+        val marked = lines.filter { it.status == LineStatus.BOUGHT || (it.status == LineStatus.NEEDED && it.missing) }
+        val first = VoiceCommands.resolve(names, marked)
+        // then what is in the recycle bin ("תחזיר את הלחם"), or for "תבטל", a plain line to take off
+        val pool = if (cancel) lines.filter { it.status == LineStatus.NEEDED } else lines.filter { it.status == LineStatus.REMOVED }
+        val second = VoiceCommands.resolve(first.notFound, pool)
+        if (first.lines.isEmpty() && second.lines.isEmpty()) return null
+        val steps = mutableListOf<Step>()
+        val reopened = mutableListOf<String>()
+        val unmissed = mutableListOf<String>()
+        val restored = mutableListOf<String>()
+        val removed = mutableListOf<String>()
+        for (line in first.lines) {
+            if (line.status == LineStatus.BOUGHT) {
+                ops.reopen(line); steps += Step.Reopened(line); reopened += line.displayName
+            } else {
+                ops.missing(line, false); steps += Step.Unmissed(line); unmissed += line.displayName
+            }
+        }
+        for (line in second.lines) {
+            if (cancel) {
+                ops.remove(line); steps += Step.Removed(line); removed += line.displayName
+            } else {
+                ops.restore(line.copy(status = LineStatus.NEEDED)); steps += Step.Restored(line); restored += line.displayName
+            }
+        }
+        undoSteps.addLast(steps)
+        val all = reopened + unmissed + restored + removed
+        previous = VoiceCommand.Reopen(all)
+        return VoiceReply(VoiceReplies.reopened(reopened, unmissed, restored, removed, second.notFound))
+    }
+
+    /**
+     * "תוסיף הערה לחלב 3 אחוז": the line is the longest run of words after "הערה" that names a line of the list, the
+     * note what follows it. Null when no line is named (then the model may know better).
+     */
+    private suspend fun note(command: VoiceCommand.Note): VoiceReply? {
+        val open = ops.lines().filter { it.status != LineStatus.REMOVED }
+        if (open.isEmpty()) return null
+        val words = command.said.split(' ').filter { it.isNotBlank() }
+        fun bare(w: String): String {
+            var k = HebrewText.matchKey(w)
+            for (p in listOf("של", "על", "ל", "ב", "מ")) if (k.length > p.length + 1 && k.startsWith(p)) { k = k.removePrefix(p); break }
+            return k
+        }
+        // "של החלב", "על הלחם": the joining word on its own
+        val start = if (words.firstOrNull()?.let(HebrewText::matchKey) in setOf("של", "על", "ל", "ב", "מ")) 1 else 0
+        val said = words.drop(start)
+        if (said.isEmpty()) return null
+        fun nameOf(n: Int) = (listOf(bare(said[0])) + said.subList(1, n).map(HebrewText::matchKey)).joinToString(" ")
+        fun exact(name: String) = open.firstOrNull { l ->
+            HebrewText.matchKey(l.displayName).let { it == name || it == name.removePrefix("ה") }
+        }
+        val most = if (command.clear) said.size else said.size - 1
+        var line: ListLine? = null
+        var used = 0
+        for (n in minOf(most, 4) downTo 1) exact(nameOf(n))?.let { if (line == null) { line = it; used = n } }
+        if (line == null) for (n in 1..minOf(most, 4)) {
+            VoiceCommands.resolve(listOf(nameOf(n)), open).lines.firstOrNull()?.let { if (line == null) { line = it; used = n } }
+        }
+        val target = line ?: return null
+        val text = if (command.clear) null else said.drop(used)
+            .dropWhile { HebrewText.matchKey(it) in setOf("ש", "שזה", "שיהיה", "שתהיה", "לכתוב", "כתוב", ":", "-") }
+            .joinToString(" ").trim().trimStart(':', '-', ' ').removePrefix("ש").trim().ifBlank { null }
+        if (!command.clear && text == null) return null
+        ops.setNote(target, text)
+        undoSteps.addLast(listOf(Step.Changed(target)))
+        previous = VoiceCommand.Add(listOf(target.displayName))
+        return VoiceReply(if (text == null) VoiceReplies.noteCleared(target.displayName) else VoiceReplies.noted(target.displayName, text))
     }
 
     /** The saved recipe [name] means ("שקשוקה", "לשקשוקה", "של עוגה"), or null. */
@@ -650,6 +763,20 @@ class VoiceConversation(
             ops.setFavorite(line.itemId, true)
             steps += Step.Favorite(line.itemId, was = line.itemId in favorites)
         }
+        for (a in of(VoiceAction.Kind.UNFAVORITE)) {
+            val line = lineFor(nameOf(a)) ?: run { notFound += nameOf(a); null } ?: continue
+            ops.setFavorite(line.itemId, false)
+            steps += Step.Favorite(line.itemId, was = line.itemId in favorites)
+        }
+        val reopenNames = of(VoiceAction.Kind.REOPEN).map(::nameOf)
+        if (reopenNames.isNotEmpty()) {
+            val r = VoiceCommands.resolve(reopenNames, ops.lines().filter { it.status == LineStatus.BOUGHT || (it.status == LineStatus.NEEDED && it.missing) })
+            notFound += r.notFound
+            for (line in r.lines) {
+                if (line.status == LineStatus.BOUGHT) { ops.reopen(line); steps += Step.Reopened(line) }
+                else { ops.missing(line, false); steps += Step.Unmissed(line) }
+            }
+        }
         for (a in of(VoiceAction.Kind.RECIPE)) {
             val dish = dishFor(a.text ?: a.item.name)
             if (dish == null) { extra += VoiceReplies.noRecipe(a.text ?: a.item.name); continue }
@@ -695,10 +822,13 @@ class VoiceConversation(
                 if (now.quantity != step.before.quantity) ops.setQuantity(now, step.before.quantity)
                 if (now.note != step.before.note) ops.setNote(now, step.before.note)
             }
-            is Step.Favorite -> if (!step.was) ops.setFavorite(step.itemId, false)
+            is Step.Favorite -> ops.setFavorite(step.itemId, step.was)
             is Step.Shopping -> ops.setShopping(step.was)
             is Step.Recipe -> ops.removeRecipe(step.dish)
             is Step.Setting -> ops.setSetting(step.key, step.was)
+            is Step.Reopened -> (ops.lines().firstOrNull { it.id == step.line.id } ?: step.line).let { ops.bought(it) }
+            is Step.Restored -> (ops.lines().firstOrNull { it.id == step.line.id } ?: step.line).let { ops.remove(it) }
+            is Step.Unmissed -> (ops.lines().firstOrNull { it.id == step.line.id } ?: step.line).let { ops.missing(it, true) }
         }
         previous = null
         return VoiceReply(VoiceReplies.UNDONE)
@@ -714,7 +844,7 @@ class VoiceConversation(
         usual = ops.usuals().take(MAX_USUALS_FOR_MODEL).map { VoiceProduct(it.identity.displayName, it.quantity?.format()) },
         due = ops.dueItems().take(MAX_USUALS_FOR_MODEL).map { VoiceProduct(it.identity.displayName, it.quantity?.format()) },
         precise = precise(),
-        settings = ops.settings().mapNotNull { (key, on) -> VoiceSettings.byKey(key)?.let { VoiceSettingState(key, it.label, on) } },
+        settings = ops.settings().mapNotNull { (key, on) -> VoiceSettings.byKey(key)?.let { VoiceSettingState(key, it.label, on, it.about) } },
     )
 
     private companion object {
@@ -757,7 +887,9 @@ object VoiceReplies {
     const val DONE = "בוצע."
     const val HELP = "אפשר להגיד למשל: תוסיף חלב ושני לחמים, קניתי עגבניות, תמחק בננות, נגמר החלב, " +
         "תשנה את החלב ל-2, תוסיף ביצים כרגיל, יש ביצים ברשימה, מה ברשימה, מה נשאר בירקות, מה צריך לשקשוקה, תוסיף את המתכון של עוגה, " +
-        "תוסיף את הקבועים, כמה נשאר, יוצאים לקנות, סיימתי לקנות, תפתח את המחירים, תדבר לאט יותר, או תבטל. כדי לסיים, להגיד זהו."
+        "תוסיף את הקבועים, כמה נשאר, יוצאים לקנות, סיימתי לקנות, לא קניתי את החלב, תבטל את הלחם, תוסיף הערה לחלב רק של תנובה, " +
+        "תוריד את הקוטג' מהמועדפים, תפתח את המחירים, תכבה את המבצעים, מה זה מצב מדויק, אילו הגדרות יש, תסתיר את השיחה, " +
+        "תדבר לאט יותר, או תבטל. כדי לסיים, להגיד זהו."
     const val SHOPPING = "עברתי למצב קנייה. בהצלחה!"
     const val ALREADY_SHOPPING = "כבר במצב קנייה."
     const val NOT_SHOPPING = "עוד לא התחלנו קנייה. כדי להתחיל, להגיד יוצאים לקנות."
@@ -797,6 +929,39 @@ object VoiceReplies {
     fun settingAlready(label: String, on: Boolean) = if (on) "$label כבר מופעל." else "$label כבר כבוי."
     const val NO_SUCH_SETTING = "את ההגדרה הזו אי אפשר לשנות בקול. אפשר לשנות אותה בהגדרות."
 
+    /** "מה זה מצב מדויק?": what it does, whether it is on now, and how to change it by voice. */
+    fun settingAbout(setting: VoiceSetting, on: Boolean): String {
+        val about = setting.about.trim().ifBlank { setting.label }.let { if (it.endsWith(".")) it else "$it." }
+        val how = if (on) "עכשיו זה מופעל. כדי לכבות, להגיד: תכבה את ${setting.label}."
+        else "עכשיו זה כבוי. כדי להפעיל, להגיד: תפעיל את ${setting.label}."
+        return "${setting.label}: $about $how"
+    }
+
+    /** "המבצעים מופעלים?". */
+    fun settingState(label: String, on: Boolean) =
+        if (on) "כן, ההגדרה $label מופעלת." else "לא, ההגדרה $label כבויה כרגע. אפשר להגיד: תפעיל את $label."
+
+    /**
+     * "אילו הגדרות יש?": the settings the assistant may change, by whether each is on ([only]: just those on, just
+     * those off, or both), and how to ask about one.
+     */
+    fun settings(all: List<Pair<VoiceSetting, Boolean>>, only: Boolean?): String {
+        if (all.isEmpty()) return NO_SUCH_SETTING
+        val on = all.filter { it.second }.map { it.first.label }
+        val off = all.filterNot { it.second }.map { it.first.label }
+        fun names(l: List<String>) = l.joinToString(", ")
+        return when (only) {
+            true -> if (on.isEmpty()) "כל ההגדרות שאני יכול לשנות כבויות." else "מופעלות: ${names(on)}."
+            false -> if (off.isEmpty()) "כל ההגדרות שאני יכול לשנות מופעלות." else "כבויות: ${names(off)}."
+            null -> buildString {
+                append("אני יכול להדליק ולכבות הגדרות. ")
+                if (on.isNotEmpty()) append("מופעלות: ${names(on)}. ")
+                if (off.isNotEmpty()) append("כבויות: ${names(off)}. ")
+                append("כדי לשמוע מה הגדרה עושה, להגיד למשל: מה זה מצב מדויק.")
+            }
+        }
+    }
+
     /** The same product said twice in one sentence: written once, and how many asked. */
     fun saidTwice(name: String) = "שמעתי $name פעמיים ורשמתי פעם אחת. כמה $name צריך?"
     /** Precise mode, without the model: the amount that was not said. */
@@ -819,6 +984,25 @@ object VoiceReplies {
     }
     fun noUsual(names: List<String>) = "ל${HebrewText.nameList(names, READ)} עוד אין כמות רגילה, אז הוספתי בלי כמות."
     fun due(names: List<String>) = "לפי הקצב שלכם, עד הקנייה הבאה כנראה ייגמרו ${HebrewText.nameList(names, READ)}. להוסיף?"
+    fun unfavorite(names: List<String>, notFound: List<String>) = buildString {
+        append("הורדתי מהמועדפים את ${HebrewText.nameList(names, READ)}.")
+        if (notFound.isNotEmpty()) append(" ${notFound(notFound)}")
+    }
+
+    /** What went back to "to buy" ("לא קניתי חלב"), what was cancelled, and what was not found. */
+    fun reopened(reopened: List<String>, unmissed: List<String>, restored: List<String>, removed: List<String>, notFound: List<String>) = buildList {
+        if (reopened.isNotEmpty()) add("החזרתי לרשימה, כלא נקנה: ${HebrewText.nameList(reopened, READ)}.")
+        if (unmissed.isNotEmpty()) add("הורדתי את הסימון חסר מ${HebrewText.nameList(unmissed, READ)}.")
+        if (restored.isNotEmpty()) add("החזרתי מסל המחזור לרשימה: ${HebrewText.nameList(restored, READ)}.")
+        if (removed.isNotEmpty()) add("ביטלתי והורדתי מהרשימה: ${HebrewText.nameList(removed, READ)}.")
+        if (notFound.isNotEmpty()) add(notFound(notFound))
+        add("אפשר להגיד תבטל.")
+    }.joinToString(" ")
+
+    fun noted(name: String, note: String) = "רשמתי הערה ל$name: $note."
+    fun noteCleared(name: String) = "מחקתי את ההערה של $name."
+    const val NOTE_HOW = "לא הבנתי לאיזה פריט ההערה. אפשר להגיד למשל: תוסיף הערה לחלב, רק של תנובה."
+
     fun favorite(names: List<String>, notFound: List<String>) = buildString {
         append("סימנתי כמועדף: ${HebrewText.nameList(names, READ)}.")
         if (notFound.isNotEmpty()) append(' ').append(notFound(notFound))

@@ -569,4 +569,112 @@ class VoiceConversationTest {
         list.shop = true
         assertEquals("שלום. נשארו 2 פריטים לקנות. מה קנית?", talk.greeting(23))
     }
+
+    @Test
+    fun `an item is taken back by voice - not bought, not missing, back from the bin, and undo`() = runBlocking {
+        val list = FakeList("חלב", "לחם", "ביצים")
+        val talk = VoiceConversation("h", list, brain = null)
+        talk.respond("קניתי חלב")
+        assertEquals(LineStatus.BOUGHT, list.status("חלב"))
+        assertTrue(talk.respond("לא קניתי את החלב").text.startsWith("החזרתי לרשימה"))
+        assertEquals(LineStatus.NEEDED, list.status("חלב"))
+        talk.respond("תבטל")
+        assertEquals(LineStatus.BOUGHT, list.status("חלב"))
+
+        talk.respond("נגמר הלחם")
+        assertTrue(list.lines.single { it.displayName == "לחם" }.missing)
+        talk.respond("הלחם כבר לא חסר")
+        assertFalse(list.lines.single { it.displayName == "לחם" }.missing)
+
+        talk.respond("תמחק את הביצים")
+        assertEquals(LineStatus.REMOVED, list.status("ביצים"))
+        assertTrue(talk.respond("תחזיר את הביצים לרשימה").text.startsWith("החזרתי מסל המחזור"))
+        assertEquals(LineStatus.NEEDED, list.status("ביצים"))
+    }
+
+    @Test
+    fun `cancel takes the last mark off an item, or the item off the list`() = runBlocking {
+        val list = FakeList("חלב", "לחם")
+        val talk = VoiceConversation("h", list, brain = null)
+        talk.respond("קניתי חלב")
+        talk.respond("תבטל את החלב")
+        assertEquals(LineStatus.NEEDED, list.status("חלב"))
+        talk.respond("תבטל את הלחם")
+        assertEquals(LineStatus.REMOVED, list.status("לחם"))
+        // "תבטל" alone is still the undo
+        talk.respond("תבטל")
+        assertEquals(LineStatus.NEEDED, list.status("לחם"))
+    }
+
+    @Test
+    fun `a favourite is taken off by voice`() = runBlocking {
+        val list = FakeList("חלב")
+        val talk = VoiceConversation("h", list, brain = null)
+        talk.respond("תסמן חלב כמועדף")
+        assertEquals(1, list.favs.size)
+        assertTrue(talk.respond("תוריד את החלב מהמועדפים").text.startsWith("הורדתי מהמועדפים"))
+        assertTrue(list.favs.isEmpty())
+        talk.respond("תבטל")
+        assertEquals(1, list.favs.size)
+    }
+
+    @Test
+    fun `a note is written and cleared by voice`() = runBlocking {
+        val list = FakeList("חלב", "גבינה צהובה")
+        val talk = VoiceConversation("h", list, brain = null)
+        assertEquals("רשמתי הערה לחלב: רק של תנובה.", talk.respond("תוסיף הערה לחלב רק של תנובה").text)
+        assertEquals("רק של תנובה", list.lines.single { it.displayName == "חלב" }.note)
+        talk.respond("תוסיף הערה לגבינה צהובה פרוסה דק")
+        assertEquals("פרוסה דק", list.lines.single { it.displayName == "גבינה צהובה" }.note)
+        talk.respond("תמחק את ההערה של החלב")
+        assertEquals(null, list.lines.single { it.displayName == "חלב" }.note)
+        talk.respond("תבטל")
+        assertEquals("רק של תנובה", list.lines.single { it.displayName == "חלב" }.note)
+    }
+
+    @Test
+    fun `settings are explained, told, and listed by voice`() = runBlocking {
+        val list = FakeList()
+        val talk = VoiceConversation("h", list, brain = null)
+        val about = talk.respond("מה זה מצב מדויק?").text
+        assertTrue(about, about.startsWith("מצב מדויק: לפני שאני מוסיף מוצר"))
+        assertTrue(about.contains("כבוי"))
+        assertEquals(VoiceReplies.settingState("מבצעים", true), talk.respond("המבצעים מופעלים?").text)
+        val all = talk.respond("אילו הגדרות יש?").text
+        assertTrue(all, all.contains("מופעלות: מבצעים") && all.contains("כבויות: מצב מדויק"))
+        assertEquals("מופעלות: מבצעים.", talk.respond("מה מופעל?").text)
+        // nothing was changed by asking
+        assertEquals(true, list.switches[VoiceSettings.keyOf(Feature.PROMOS)])
+    }
+
+    @Test
+    fun `the assistant's own chat is a setting, apart from chat food`() {
+        assertEquals(VoiceSettings.VOICE_CHAT, VoiceSettings.parse("תסתיר את השיחה")?.first?.key)
+        assertEquals(false, VoiceSettings.parse("תסתיר את השיחה")?.second)
+        assertEquals(VoiceSettings.VOICE_CHAT, VoiceSettings.parse("תציג את השיחה בכתב")?.first?.key)
+        assertEquals(VoiceSettings.VOICE_CHAT, VoiceSettings.parse("תכבה את הצ'אט של העוזר")?.first?.key)
+        assertEquals(VoiceSettings.keyOf(Feature.CHAT), VoiceSettings.parse("תכבה את הצ'אט פוד")?.first?.key)
+        assertEquals(VoiceSettings.Question.About(VoiceSettings.byKey(VoiceSettings.VOICE_CHAT)!!), VoiceSettings.question("מה זה השיחה בכתב"))
+        // "תראה את המחירים" opens the prices, it does not turn them on
+        assertEquals(null, VoiceSettings.parse("תראה את המחירים"))
+        assertEquals(null, VoiceSettings.question("מה זה חלב"))
+    }
+
+    @Test
+    fun `the model takes an item back and off the favourites, and is told what each setting does`() = runBlocking {
+        val list = FakeList("חלב", "לחם")
+        list.favs += list.lines.single { it.displayName == "לחם" }.itemId
+        val brain = FakeBrain(mapOf(
+            "אממ בעצם את החלב עוד לא קנינו, והלחם כבר לא מועדף" to VoiceTurn(
+                listOf(VoiceAction(VoiceAction.Kind.REOPEN, item("חלב")), VoiceAction(VoiceAction.Kind.UNFAVORITE, item("לחם"))),
+                "החזרתי את החלב והורדתי את הלחם מהמועדפים.", end = false,
+            ),
+        ))
+        val talk = VoiceConversation("h", list, brain)
+        talk.respond("קניתי חלב")
+        talk.respond("אממ בעצם את החלב עוד לא קנינו, והלחם כבר לא מועדף")
+        assertEquals(LineStatus.NEEDED, list.status("חלב"))
+        assertTrue(list.favs.isEmpty())
+        assertTrue(brain.lastState!!.settings.single { it.key == VoiceSettings.PRECISE }.about.isNotBlank())
+    }
 }

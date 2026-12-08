@@ -147,13 +147,33 @@ describe("voice assistant: the usual, the regulars and the sections", () => {
       settings: [{ key: "FEATURE_PROMOS", label: "מבצעים", on: true }, { key: "bad key", label: "x" }, { key: "PRECISE", label: "" }],
     });
     if (typeof r === "string") throw new Error(r);
-    expect(r.settings).toEqual([{ key: "FEATURE_PROMOS", label: "מבצעים", on: true }]);
+    expect(r.settings).toEqual([{ key: "FEATURE_PROMOS", label: "מבצעים", on: true, about: "" }]);
     expect(voiceUserMessage(r)).toContain("- FEATURE_PROMOS: מבצעים (on)");
     const a = parseVoiceAnswer(JSON.stringify({
       ignored: false, reply: "כיביתי את המבצעים.", end: false,
       actions: [{ kind: "setting_off", name: "", text: "FEATURE_PROMOS" }, { kind: "setting_on", name: "", text: "not a key" }],
     }));
     expect(a?.actions).toEqual([{ kind: "setting_off", item: { name: "", variant: null, amount: null, unit: null, category: "OTHER" }, text: "FEATURE_PROMOS" }]);
+  });
+
+  it("a setting's description is told to the model, so it can explain it", () => {
+    const r = validateVoiceRequest({
+      householdId: "h1", sentence: "מה זה מצב מדויק?",
+      settings: [{ key: "PRECISE", label: "מצב מדויק", on: false, about: "שואל סוג, חברה וכמות לפני הוספה." }],
+    });
+    if (typeof r === "string") throw new Error(r);
+    expect(voiceUserMessage(r)).toContain("- PRECISE: מצב מדויק (off) — שואל סוג, חברה וכמות לפני הוספה.");
+  });
+
+  it("a line is taken back (reopen) and off the favourites (unfavorite)", () => {
+    const a = parseVoiceAnswer(JSON.stringify({
+      ignored: false, reply: "החזרתי את החלב.", end: false,
+      actions: [
+        { kind: "reopen", name: "חלב", variant: "", amount: 0, unit: "none", category: "DAIRY", text: "" },
+        { kind: "unfavorite", name: "לחם", variant: "", amount: 0, unit: "none", category: "BAKERY", text: "" },
+      ],
+    }));
+    expect(a?.actions.map((x) => [x.kind, x.item.name])).toEqual([["reopen", "חלב"], ["unfavorite", "לחם"]]);
   });
 
   it("an old app that sends none of them is told nothing is known", () => {
