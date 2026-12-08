@@ -18,7 +18,7 @@ from PIL import Image
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "out")
 RES = os.path.join(HERE, "..", "..", "app", "src", "main", "res", "drawable-nodpi")
-SIZE = 384
+SIZE = 1024  # as SIZE in voice_cart.py: sharp at the full 360dp
 GAIN = 1.3  # as GAIN in VoiceCart.kt
 
 
