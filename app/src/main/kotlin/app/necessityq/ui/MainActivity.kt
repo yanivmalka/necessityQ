@@ -335,19 +335,29 @@ private fun Root(vm: AppViewModel) {
             /** A recipe or other page is open inside the menu tab: swiping there belongs to that page, not to the tabs. */
             var menuInnerPage by remember { mutableStateOf(false) }
 
+            /** The tab a tap is moving to, while the pager moves there (#140). */
+            var jumpTo by remember { mutableStateOf<Int?>(null) }
+            var tabJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+
             fun go(d: Dest, from: Dest? = null) {
                 val page = tabs.indexOf(d)
                 if (page >= 0 && pager.currentPage != page) {
                     // on the tabs the pager glides to the tab; from another page it is already in place when that page slides away
                     val onTabs = dest in tabs
-                    scope.launch {
-                        if (onTabs) {
-                            // a tab further away: jump next to it and glide the last step, so the tabs between are not built on the way
-                            val from = pager.currentPage
-                            if (kotlin.math.abs(page - from) > 1) pager.scrollToPage(if (page > from) page - 1 else page + 1)
-                            pager.animateScrollToPage(page)
-                        } else {
-                            pager.scrollToPage(page)
+                    tabJob?.cancel()
+                    jumpTo = page
+                    tabJob = scope.launch {
+                        try {
+                            if (onTabs) {
+                                // a tab further away: jump next to it and glide the last step, so the tabs between are not built on the way
+                                val from = pager.currentPage
+                                if (kotlin.math.abs(page - from) > 1) pager.scrollToPage(if (page > from) page - 1 else page + 1)
+                                pager.animateScrollToPage(page)
+                            } else {
+                                pager.scrollToPage(page)
+                            }
+                        } finally {
+                            if (jumpTo == page) jumpTo = null
                         }
                     }
                 }
@@ -384,6 +394,8 @@ private fun Root(vm: AppViewModel) {
             // a swipe between the tabs (as between WhatsApp's chats, updates, communities and calls) selects the tab it lands on
             LaunchedEffect(pager, tabs) {
                 snapshotFlow { pager.settledPage }.collect { page ->
+                    // a tapped tab is on its way: the pager pausing next to it (the jump before the last glide) is not a swipe
+                    if (jumpTo != null) return@collect
                     val landed = tabs.getOrNull(page) ?: return@collect
                     if (dest in tabs && dest != landed) go(landed)
                 }
@@ -532,7 +544,8 @@ private fun Root(vm: AppViewModel) {
                                     modifier = Modifier.fillMaxSize(),
                                 ) { index ->
                                     val tab = tabs.getOrNull(index) ?: return@HorizontalPager
-                                    val shown = index == pager.currentPage || index == pager.targetPage
+                                    // while a tapped tab is on its way only it is built: the tab next to it, passed in the glide, stays empty
+                                    val shown = jumpTo?.let { index == it } ?: (index == pager.currentPage || index == pager.targetPage)
                                     if (shown && tab !in opened) SideEffect { if (tab !in opened) opened.add(tab) }
                                     if (!shown && tab !in opened) return@HorizontalPager
                                     // "back" belongs to the tab on screen: a tab kept aside (a recipe open in the menu) does not catch it
