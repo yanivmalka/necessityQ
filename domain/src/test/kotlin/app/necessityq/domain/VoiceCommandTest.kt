@@ -181,6 +181,16 @@ class VoiceCommandTest {
         // one product, whose second word describes it or is no product at all
         for (one in listOf("גבינה צהובה", "קמח לבן", "לחם מלא", "חלב סויה", "פלפל אדום", "סוכר וניל"))
             assertEquals(one, VoiceCommand.Add(listOf(one)), VoiceCommands.parse("תוסיף $one"))
+        // kinds of a product, and a word that is no product describing the one before it
+        assertEquals(
+            VoiceCommand.Add(listOf("שוקולד מריר", "שוקולד חלב", "עגבניות", "ביצים", "לחם")),
+            VoiceCommands.parse("שוקולד מריר שוקולד חלב עגבניות ביצים לחם"),
+        )
+        assertEquals(
+            VoiceCommand.Add(listOf("שוקולד מריר", "עגבניות", "לחם", "שוקולד חלב")),
+            VoiceCommands.parse("שוקולד מריר עגבניות לחם שוקולד חלב"),
+        )
+        assertEquals(VoiceCommand.Add(listOf("חלב סויה", "לחם")), VoiceCommands.parse("חלב סויה לחם"))
         // an amount keeps the words together: the quick-add reading takes them
         assertEquals(VoiceCommand.Add(listOf("חלב 3% לחם")), VoiceCommands.parse("חלב 3% לחם"))
         // the article and a comma, mixed

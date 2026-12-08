@@ -39,6 +39,8 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import app.necessityq.R
@@ -232,6 +234,46 @@ private fun DrawScope.drawOrbits(angle: Float, front: Boolean, glow: Color, alph
     }
 }
 
+/** The sign of [mood] around the cart (see [VoiceCart]); [beat] goes 0 to 1 again and again, [heard] is 0 to 1. */
+private fun DrawScope.drawMood(mood: CartMood, beat: Float, heard: Float, glow: Color) {
+    val r = size.minDimension / 2
+    val center = Offset(size.width / 2, size.height / 2)
+    when (mood) {
+        CartMood.LISTENING -> {
+            val ring = r * 0.94f
+            drawCircle(
+                glow.copy(alpha = 0.35f + 0.6f * heard),
+                radius = ring,
+                center = center,
+                style = Stroke(width = size.minDimension * (0.012f + 0.03f * heard)),
+            )
+        }
+        CartMood.THINKING -> {
+            val ring = r * 0.94f
+            val stroke = size.minDimension * 0.018f
+            drawArc(
+                glow.copy(alpha = 0.85f),
+                startAngle = beat * 360f - 90f,
+                sweepAngle = 100f,
+                useCenter = false,
+                topLeft = Offset(center.x - ring, center.y - ring),
+                size = Size(ring * 2, ring * 2),
+                style = Stroke(width = stroke, cap = StrokeCap.Round),
+            )
+        }
+        CartMood.SPEAKING -> for (i in 0 until 3) {
+            val p = (beat + i / 3f) % 1f
+            drawCircle(
+                glow.copy(alpha = 0.55f * (1f - p)),
+                radius = r * (0.62f + 0.36f * p),
+                center = center,
+                style = Stroke(width = size.minDimension * 0.012f),
+            )
+        }
+        CartMood.RESTING -> Unit
+    }
+}
+
 /**
  * The voice assistant's 3D shopping cart, shown above the conversation: the cart in the theme's main colour
  * ([cartColors]) and the groceries in their own colours. It sways while listening and swells with the voice it hears
@@ -302,9 +344,13 @@ fun VoiceCart(mood: CartMood, level: Float, modifier: Modifier = Modifier) {
         },
         label = "cart-glow",
     )
-    val dim by animateFloatAsState(if (mood == CartMood.RESTING) 0.6f else 1f, label = "cart-dim")
+    val dim by animateFloatAsState(if (mood == CartMood.RESTING) 0.45f else 1f, label = "cart-dim")
+    val orbitAlpha by animateFloatAsState(if (mood == CartMood.RESTING) 0.2f else 1f, label = "cart-orbits")
     val scheme = MaterialTheme.colorScheme
-    val paint = remember(scheme) { ColorFilter.colorMatrix(cartColors(scheme)) }
+    // waiting for a tap: the cart is grey, so it is plain that it does not listen now
+    val paint = remember(scheme, mood == CartMood.RESTING) {
+        ColorFilter.colorMatrix(if (mood == CartMood.RESTING) ColorMatrix().apply { setToSaturation(0f) } else cartColors(scheme))
+    }
     val glow = scheme.primary
 
     Box(modifier, contentAlignment = Alignment.Center) {
@@ -330,12 +376,15 @@ fun VoiceCart(mood: CartMood, level: Float, modifier: Modifier = Modifier) {
             }
         Box(layer) {
             // the far half of the orbits behind the cart, the near half over it
-            Canvas(Modifier.fillMaxSize()) { drawOrbits(spin, front = false, glow = glow, alpha = 1f) }
+            Canvas(Modifier.fillMaxSize()) { drawOrbits(spin, front = false, glow = glow, alpha = orbitAlpha) }
             shown?.let { f ->
                 Image(bitmap = f.cart, contentDescription = null, colorFilter = paint, modifier = Modifier.fillMaxSize())
                 Image(bitmap = f.food, contentDescription = null, modifier = Modifier.fillMaxSize())
             }
-            Canvas(Modifier.fillMaxSize()) { drawOrbits(spin, front = true, glow = glow, alpha = 1f) }
+            Canvas(Modifier.fillMaxSize()) { drawOrbits(spin, front = true, glow = glow, alpha = orbitAlpha) }
         }
+        // each mood its own sign, plain at a glance: a ring that follows the voice while it listens, a turning arc
+        // while it thinks, waves going out while it speaks, nothing while it waits
+        Canvas(Modifier.fillMaxSize()) { drawMood(mood, beat = if (still) 0f else beat, heard = heard, glow = glow) }
     }
 }

@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -81,6 +82,7 @@ import app.necessityq.domain.VoiceChange
 import app.necessityq.domain.VoiceChatLog
 import app.necessityq.domain.VoiceHearing
 import app.necessityq.domain.VoiceReplies
+import app.necessityq.domain.SpeechEnd
 import app.necessityq.ui.icons.Icons
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
@@ -94,61 +96,149 @@ import kotlin.coroutines.resume
 
 /** What the ear brought back from one turn of listening. */
 private sealed interface Heard {
-    /** The recognition's guesses of the sentence, its best first. */
     data class Said(val guesses: List<String>) : Heard
-    /** Nothing was said, or nothing understood. */
     data object Silence : Heard
-    data class Failed(val message: String) : Heard
+    /**
+     * Listening failed. [retry]: a passing fault of the phone's recognition (busy, a dropped connection), tried
+     * again by itself before the household is told anything; [message] is said only when it keeps failing.
+     */
+    data class Failed(val message: String, val retry: Boolean = false) : Heard
 }
 
 /**
  * The assistant's ear: the phone's speech recognition (Hebrew) inside the app, so a conversation goes on without the
  * system's dialog each turn. Needs the microphone permission; without it, [VoiceAssistantSheet] uses the system dialog.
+ *
+ * When a sentence is over is decided here ([SpeechEnd]), not left to the recognition alone: on some phones, with a
+ * little noise in the room, it never ends a sentence by itself, and a tap was needed after each one. And it never
+ * hangs: past the quiet, what was heard so far is the answer even when the recognition does not send its result.
  */
 private class VoiceEar(private val context: Context) {
     private var recognizer: SpeechRecognizer? = null
+    /** Ends the sentence being listened to, if there is one. */
+    private var ending: (() -> Unit)? = null
+    /** The recognizer failed and is not to be used again: the next sentence gets a new one. */
+    private var stale = false
     private val main = Handler(Looper.getMainLooper())
 
     val available: Boolean = SpeechRecognizer.isRecognitionAvailable(context)
 
     /** Listens for one sentence; [onPartial] gets the words as they are heard, [onLevel] the loudness. Main thread. */
     suspend fun listen(hints: List<String>, onPartial: (String) -> Unit, onLevel: (Float) -> Unit): Heard = suspendCancellableCoroutine { cont ->
+        if (stale) destroy()
         val r = recognizer ?: SpeechRecognizer.createSpeechRecognizer(context).also { recognizer = it }
-        fun finish(heard: Heard) { if (cont.isActive) cont.resume(heard) }
+        val end = SpeechEnd()
+        var endNowRef: (() -> Unit)? = null
+        val endThis: () -> Unit = { endNowRef?.invoke() }
+        var stopping = false
+        fun finish(heard: Heard) {
+            if (!cont.isActive) return
+            main.removeCallbacksAndMessages(TICK)
+            if (ending === endThis) ending = null
+            cont.resume(heard)
+        }
+        /** What was heard so far, as the answer, when the recognition gives nothing better. */
+        fun soFar(): Heard = end.heard.takeIf { it.isNotBlank() }?.let { Heard.Said(listOf(it)) } ?: Heard.Silence
+        /** The sentence is over: the recognition is asked for its result, and what was heard is used if none comes. */
+        fun endNow() {
+            if (stopping || !cont.isActive) return
+            stopping = true
+            recognizer?.stopListening()
+            main.postAtTime({
+                // no result: the recognition is stopped, so a late one is not taken for the next sentence
+                if (cont.isActive) recognizer?.cancel()
+                finish(soFar())
+            }, TICK, SystemClock.uptimeMillis() + RESULT_WAIT_MS)
+        }
+        endNowRef = ::endNow
+        ending = endThis
+        fun tick() {
+            if (!cont.isActive) return
+            val now = SystemClock.uptimeMillis()
+            when {
+                stopping -> Unit
+                else -> when (end.decide(now)) {
+                    SpeechEnd.Decision.LISTEN -> Unit
+                    SpeechEnd.Decision.END -> endNow()
+                    SpeechEnd.Decision.NOTHING -> {
+                        stopping = true
+                        recognizer?.cancel()
+                        finish(Heard.Silence)
+                    }
+                }
+            }
+            if (!stopping) main.postAtTime({ tick() }, TICK, SystemClock.uptimeMillis() + TICK_MS)
+        }
         r.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) = Unit
-            override fun onBeginningOfSpeech() = Unit
+            override fun onBeginningOfSpeech() = end.sound(SystemClock.uptimeMillis())
             override fun onRmsChanged(rmsdB: Float) = onLevel(rmsdB)
             override fun onBufferReceived(buffer: ByteArray?) = Unit
             override fun onEndOfSpeech() = Unit
             override fun onEvent(eventType: Int, params: Bundle?) = Unit
             override fun onPartialResults(partialResults: Bundle?) {
                 partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
-                    ?.takeIf { it.isNotBlank() }?.let(onPartial)
+                    ?.takeIf { it.isNotBlank() }?.let {
+                        end.partial(it, SystemClock.uptimeMillis())
+                        onPartial(it)
+                    }
             }
             override fun onResults(results: Bundle?) {
-                finish(heardOf(results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)))
+                val heard = heardOf(results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION))
+                finish(if (heard is Heard.Silence) soFar() else heard)
             }
-            override fun onError(error: Int) = finish(
-                when (error) {
-                    SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> Heard.Silence
-                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> Heard.Failed("כדי לדבר עם העוזר צריך הרשאת מיקרופון.")
-                    SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT, SpeechRecognizer.ERROR_SERVER ->
-                        Heard.Failed("זיהוי הדיבור צריך חיבור לאינטרנט.")
-                    else -> Heard.Failed("זיהוי הדיבור נעצר. נגיעה במיקרופון כדי לנסות שוב.")
-                },
-            )
+            override fun onError(error: Int) {
+                // words were heard before the fault: they are the answer, not lost
+                if (end.heard.isNotBlank() && error != SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) return finish(soFar())
+                finish(
+                    when (error) {
+                        SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> Heard.Silence
+                        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> Heard.Failed("כדי לדבר עם העוזר צריך הרשאת מיקרופון.")
+                        SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT, SpeechRecognizer.ERROR_SERVER ->
+                            Heard.Failed("זיהוי הדיבור צריך חיבור לאינטרנט.", retry = true)
+                        else -> {
+                            // busy or stuck: a new recognizer next time
+                            stale = true
+                            Heard.Failed("זיהוי הדיבור נעצר. נגיעה במיקרופון כדי לנסות שוב.", retry = true)
+                        }
+                    },
+                )
+            }
         })
-        r.startListening(recognizeIntent(prompt = null, hints).putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true))
-        cont.invokeOnCancellation { main.post { recognizer?.cancel() } }
+        end.start(SystemClock.uptimeMillis())
+        val intent = recognizeIntent(prompt = null, hints).apply {
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            // a pause between products is not the end: the app ends the sentence ([SpeechEnd]), not the recognition
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, SpeechEnd.JOINING_QUIET_MS + 1_000)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, SpeechEnd.JOINING_QUIET_MS + 1_000)
+        }
+        try {
+            r.startListening(intent)
+        } catch (_: Exception) {
+            stale = true
+            finish(Heard.Failed("זיהוי הדיבור נעצר. נגיעה במיקרופון כדי לנסות שוב.", retry = true))
+        }
+        main.postAtTime({ tick() }, TICK, SystemClock.uptimeMillis() + TICK_MS)
+        cont.invokeOnCancellation { main.post { main.removeCallbacksAndMessages(TICK); recognizer?.cancel() } }
     }
 
     /** Ends the sentence now: what was heard so far is the answer. */
-    fun stop() { recognizer?.stopListening() }
+    fun stop() {
+        main.post { ending?.invoke() ?: recognizer?.stopListening() }
+    }
 
     fun destroy() {
-        recognizer?.destroy()
+        main.removeCallbacksAndMessages(TICK)
+        stale = false
+        runCatching { recognizer?.destroy() }
         recognizer = null
+    }
+
+    private companion object {
+        val TICK = Any()
+        const val TICK_MS = 150L
+        /** After the sentence is over, how long the recognition's own result is awaited before what was heard is used. */
+        const val RESULT_WAIT_MS = 1_500L
     }
 }
 
@@ -207,7 +297,8 @@ private class VoiceMouth(context: Context, private var rate: Float) {
         speaking?.complete(Unit)
         speaking = done
         tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "voice-${System.nanoTime()}")
-        withTimeoutOrNull(30_000) { done.await() }
+        // the voice's own "done" can fail to come: past the time the words take, the assistant goes on
+        withTimeoutOrNull(3_000 + (text.length * 120 / rate.coerceAtLeast(0.3f)).toLong()) { done.await() }
     }
 
     /** Speaks at [rate] from the next sentence on. */
@@ -255,11 +346,22 @@ private class MusicPause(context: Context) {
 
 private enum class Phase { LISTENING, THINKING, SPEAKING, PAUSED }
 
+/** What the assistant does now, in two or three words: so it is plain whose turn it is to speak. */
+private fun phaseTitle(phase: Phase): String = when (phase) {
+    Phase.LISTENING -> "מקשיב, אפשר לדבר"
+    Phase.THINKING -> "רגע, חושב…"
+    Phase.SPEAKING -> "עונה…"
+    Phase.PAUSED -> "ממתין. נגיעה בעגלה כדי להמשיך"
+}
+
 /** One message of the voice conversation: what I said ([mine]) or what the assistant answered, and when (epoch ms). */
 data class Bubble(val mine: Boolean, val text: String, val at: Long = System.currentTimeMillis())
 
 /** Without a word for this long, listening pauses (a tap on the microphone goes on): a run of products needs no tap. */
 private const val LISTEN_IDLE_MS = 2 * 60 * 1000L
+
+/** Passing faults of the speech recognition tried again in a row, before the household is told. */
+private const val RETRIES = 3
 
 /**
  * A conversation with the voice assistant, shown as a chat that stays: it listens, does what was asked on the list,
@@ -371,6 +473,8 @@ fun VoiceAssistantSheet(vm: AppViewModel, systemDialog: Boolean, onClose: () -> 
             if (!mouth.canSpeak()) mute = true else mouth.say(opening)
         }
         var lastWord = System.currentTimeMillis()
+        // passing faults of the recognition in a row: tried again by itself, and told only when they go on
+        var faults = 0
         while (true) {
             phase = Phase.LISTENING
             partial = ""
@@ -378,11 +482,13 @@ fun VoiceAssistantSheet(vm: AppViewModel, systemDialog: Boolean, onClose: () -> 
             level = 0f
             when (heard) {
                 is Heard.Said -> {
+                    faults = 0
                     lastWord = System.currentTimeMillis()
                     // of the guesses, the one naming products of the list or the house ("שעועית", not "שעות")
                     if (answer(conversation.choose(heard.guesses) ?: heard.guesses.first())) return@LaunchedEffect
                 }
                 Heard.Silence -> {
+                    faults = 0
                     // the system dialog closed without a word: the person stopped; in the app it listens on, and
                     // pauses only after a long quiet
                     if (!inApp || System.currentTimeMillis() - lastWord >= LISTEN_IDLE_MS) {
@@ -392,6 +498,12 @@ fun VoiceAssistantSheet(vm: AppViewModel, systemDialog: Boolean, onClose: () -> 
                     }
                 }
                 is Heard.Failed -> {
+                    if (heard.retry && faults < RETRIES) {
+                        faults++
+                        delay(500L * faults)
+                        continue
+                    }
+                    faults = 0
                     bubbles += Bubble(mine = false, text = heard.message)
                     phase = Phase.PAUSED
                     wake.receive()
@@ -461,37 +573,73 @@ fun VoiceAssistantSheet(vm: AppViewModel, systemDialog: Boolean, onClose: () -> 
             ) {
                 // as large as the space above the conversation allows, up to 300dp; alone, up to 360dp
                 val side = if (showChat) minOf(maxHeight * 0.9f, maxWidth * 0.8f, 300.dp) else minOf(maxHeight * 0.6f, maxWidth * 0.85f, 360.dp)
-                Box(
-                    Modifier
-                        .size(side)
-                        .clip(CircleShape)
-                        // without the conversation, a long press on the cart shows it again
-                        .combinedClickable(
-                            role = Role.Button,
-                            onClickLabel = tapLabel,
-                            onLongClickLabel = if (showChat) null else "הצגת השיחה בכתב",
-                            onLongClick = if (showChat) null else ({ vm.setVoiceAssistantChat(true) }),
-                            onClick = tap,
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(
+                        Modifier
+                            .size(side)
+                            .clip(CircleShape)
+                            // without the conversation, a long press on the cart shows it again
+                            .combinedClickable(
+                                role = Role.Button,
+                                onClickLabel = tapLabel,
+                                onLongClickLabel = if (showChat) null else "הצגת השיחה בכתב",
+                                onLongClick = if (showChat) null else ({ vm.setVoiceAssistantChat(true) }),
+                                onClick = tap,
+                            )
+                            .semantics {
+                                contentDescription = when (phase) {
+                                    Phase.LISTENING -> "העוזר מקשיב"
+                                    Phase.THINKING -> "העוזר חושב"
+                                    Phase.SPEAKING -> "העוזר עונה"
+                                    Phase.PAUSED -> "העוזר ממתין"
+                                }
+                            },
+                    ) {
+                        VoiceCart(
+                            mood = when (phase) {
+                                Phase.LISTENING -> CartMood.LISTENING
+                                Phase.THINKING -> CartMood.THINKING
+                                Phase.SPEAKING -> CartMood.SPEAKING
+                                Phase.PAUSED -> CartMood.RESTING
+                            },
+                            level = level,
+                            modifier = Modifier.fillMaxSize(),
                         )
-                        .semantics {
-                            contentDescription = when (phase) {
-                                Phase.LISTENING -> "העוזר מקשיב"
-                                Phase.THINKING -> "העוזר חושב"
-                                Phase.SPEAKING -> "העוזר עונה"
-                                Phase.PAUSED -> "העוזר ממתין"
+                    }
+                    // the cart alone: what it does now, what it hears, and what it last said, in words too, on a card
+                    // that reads well over the dimmed app
+                    if (!showChat) {
+                        val lastAnswer = bubbles.lastOrNull { !it.mine }?.text
+                        val heardNow = partial.ifBlank { null }
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            modifier = Modifier.padding(horizontal = 24.dp).padding(top = 12.dp),
+                        ) {
+                            Column(
+                                Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                Text(
+                                    phaseTitle(phase),
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = if (phase == Phase.LISTENING) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                    textAlign = TextAlign.Center,
+                                )
+                                // while it listens, the words heard so far; else what the assistant last said
+                                (heardNow ?: lastAnswer)?.let { line ->
+                                    Text(
+                                        line,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = if (heardNow != null) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 4,
+                                        modifier = Modifier.padding(top = 6.dp),
+                                    )
+                                }
                             }
-                        },
-                ) {
-                    VoiceCart(
-                        mood = when (phase) {
-                            Phase.LISTENING -> CartMood.LISTENING
-                            Phase.THINKING -> CartMood.THINKING
-                            Phase.SPEAKING -> CartMood.SPEAKING
-                            Phase.PAUSED -> CartMood.RESTING
-                        },
-                        level = level,
-                        modifier = Modifier.fillMaxSize(),
-                    )
+                        }
+                    }
                 }
             }
             if (showChat) Surface(
@@ -592,9 +740,16 @@ fun VoiceAssistantSheet(vm: AppViewModel, systemDialog: Boolean, onClose: () -> 
                     }
 
                     Text(
+                        phaseTitle(phase),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = if (phase == Phase.LISTENING) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text(
                         when (phase) {
-                            Phase.LISTENING -> "מקשיב. אפשר לומר מוצר אחרי מוצר"
-                            Phase.THINKING -> "רק רגע…"
+                            Phase.LISTENING -> "אפשר לומר מוצר אחרי מוצר. בסוף המשפט עונה לבד"
+                            Phase.THINKING -> "עוד רגע תשובה"
                             Phase.SPEAKING -> "נגיעה במיקרופון עוצרת את התשובה"
                             Phase.PAUSED -> "נגיעה במיקרופון כדי להמשיך. \"זהו\" מסיים"
                         },
