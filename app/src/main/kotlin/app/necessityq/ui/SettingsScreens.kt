@@ -1041,7 +1041,32 @@ fun AboutScreen(modifier: Modifier = Modifier) = PageScaffold("אודות", modi
         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/yanivmalka/necessityQ")))
     }) { Text("קוד המקור ב-GitHub") }
     LegalLinksRow()
+    FreezeReportsSetting()
     if (BuildConfig.FIREBASE_CONFIGURED) CrashlyticsCheck()
+}
+
+/** The freeze report ([app.necessityq.platform.FreezeWatchdog]): on or off, and the last ones again. */
+@Composable
+private fun FreezeReportsSetting() {
+    val context = LocalContext.current
+    var on by remember { mutableStateOf(app.necessityq.platform.FreezeWatchdog.isEnabled()) }
+    Text("דיווח על תקיעות", style = MaterialTheme.typography.titleMedium)
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            "כשהאפליקציה לא מגיבה חצי שנייה או יותר, מופיע דוח שאומר איפה היא נתקעה, להעתקה ולשליחה.",
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.weight(1f),
+        )
+        androidx.compose.material3.Switch(checked = on, onCheckedChange = {
+            on = it
+            app.necessityq.platform.FreezeWatchdog.setEnabled(context, it)
+        })
+    }
+    TextButton(onClick = {
+        if (!app.necessityq.platform.FreezeWatchdog.showRecent()) {
+            android.widget.Toast.makeText(context, "לא נרשמו תקיעות", android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }) { Text("התקיעות האחרונות") }
 }
 
 /**
