@@ -30,6 +30,9 @@ object FreezeReport {
         }
         appendLine("דגימות: ${samples.size}")
         if (samples.isEmpty()) return@buildString
+        if (mostlyIdle(samples)) {
+            appendLine("ה-main thread היה פנוי ב-${samples.count(::idle)}/${samples.size} דגימות: חיכה לציור המסך מהמערכת, לא לקוד של האפליקציה")
+        }
         appendLine()
         appendLine("איפה עבר הזמן (בכמה דגימות מופיע):")
         hotFrames(samples).forEach { (frame, count) -> appendLine("  $count/${samples.size}  $frame") }
@@ -58,6 +61,17 @@ object FreezeReport {
             .take(HOT_FRAMES)
             .map { it.key to it.value }
     }
+
+    /** The main thread was waiting for its next message (nothing of the app running): the top frame is the queue's poll. */
+    fun idle(stack: Array<StackTraceElement>): Boolean =
+        stack.firstOrNull()?.let { it.className == "android.os.MessageQueue" && it.methodName == "nativePollOnce" } == true
+
+    /**
+     * Most samples found the main thread idle: the late beat was held by the system (a frame waiting for the display,
+     * e.g. while the app starts or the screen turns off), not by work of the app. Kept in the log, not shown or sent.
+     */
+    fun mostlyIdle(samples: List<Array<StackTraceElement>>): Boolean =
+        samples.isNotEmpty() && samples.count(::idle) * 3 >= samples.size * 2
 
     /** One stack that stands for the freeze: among those with the most common top frame, the middle one. */
     fun representative(samples: List<Array<StackTraceElement>>): List<StackTraceElement> {

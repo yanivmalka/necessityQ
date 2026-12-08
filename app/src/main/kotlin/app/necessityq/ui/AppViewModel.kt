@@ -83,6 +83,8 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
 
     val snapshot: StateFlow<ListSnapshot?> = householdId
         .flatMapLatest { hid -> if (hid == null) emptyFlow() else container.service.snapshot(hid) }
+        // the statistics behind the list are computed on every change: off the main thread, so a sync never stalls the screen
+        .flowOn(kotlinx.coroutines.Dispatchers.Default)
         // a dropped listener is subscribed again (growing pause); the user is told once, not on every retry
         .retryWithBackoff { cause, attempt -> if (attempt == 0L) _messages.tryEmit("שגיאה בסנכרון, מנסים שוב: ${cause.message}") }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
