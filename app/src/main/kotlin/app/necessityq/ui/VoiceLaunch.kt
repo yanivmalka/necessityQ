@@ -49,11 +49,12 @@ fun VoiceHost(vm: AppViewModel) {
  * handling. Only two fingers that land together (within [TOGETHER_MS]) are the assistant's, and only such a touch is
  * kept from the screen (so it does not tap an item). Quick taps one after another, whose fingers overlap for a moment
  * (fast tapping on the tabs), are not: they pass through untouched, as do one finger, scrolling and pinching (#140).
+ * A touch with a finger in the bottom [ignoreBottomPx] (the tabs) is never the assistant's.
  */
-fun Modifier.twoFingerDoubleTap(enabled: Boolean, onDoubleTap: () -> Unit): Modifier =
-    if (!enabled) this else this.then(Modifier.pointerInput(Unit) { twoFingerTaps(onDoubleTap) })
+fun Modifier.twoFingerDoubleTap(enabled: Boolean, ignoreBottomPx: () -> Int = { 0 }, onDoubleTap: () -> Unit): Modifier =
+    if (!enabled) this else this.then(Modifier.pointerInput(Unit) { twoFingerTaps(ignoreBottomPx, onDoubleTap) })
 
-private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.twoFingerTaps(onDoubleTap: () -> Unit) {
+private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.twoFingerTaps(ignoreBottomPx: () -> Int, onDoubleTap: () -> Unit) {
     var lastTap = 0L
     awaitEachGesture {
         val first = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
@@ -63,20 +64,23 @@ private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.twoFinge
         var moved = false
         /** The second finger landed together with the first: this touch is a two-finger tap, not two taps. */
         var together = false
+        /** A finger touched the tabs at the bottom: this touch is theirs, whatever else happens in it. */
+        var onTabs = false
         while (true) {
             val event = awaitPointerEvent(PointerEventPass.Initial)
             for (c in event.changes) {
                 if (!c.pressed) continue
+                if (c.position.y >= size.height - ignoreBottomPx()) onTabs = true
                 if (c.id !in origin && origin.size == 1) together = c.uptimeMillis - start <= TOGETHER_MS
                 val o = origin.getOrPut(c.id) { c.position }
                 if ((c.position - o).getDistance() > viewConfiguration.touchSlop) moved = true
             }
             most = maxOf(most, event.changes.count { it.pressed })
             // two still fingers that landed together are ours: the screen below does not see them as a tap
-            if (together && most == 2 && !moved) event.changes.forEach { it.consume() }
+            if (together && !onTabs && most == 2 && !moved) event.changes.forEach { it.consume() }
             if (event.changes.none { it.pressed }) {
                 val end = event.changes.maxOf { it.uptimeMillis }
-                val tap = together && most == 2 && !moved && end - start < TAP_MS
+                val tap = together && !onTabs && most == 2 && !moved && end - start < TAP_MS
                 lastTap = when {
                     !tap -> 0L
                     lastTap != 0L && start - lastTap < BETWEEN_MS -> { onDoubleTap(); 0L }

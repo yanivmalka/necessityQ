@@ -9,6 +9,8 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.animation.core.updateTransition
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
@@ -474,6 +476,9 @@ private fun Root(vm: AppViewModel) {
             ).filter { it.isNotEmpty() }
 
             val display by vm.display.collectAsStateWithLifecycle()
+            /** The height of the tabs at the bottom (with the download strip above them); 0 while they are hidden. */
+            var tabBarHeight by remember { mutableIntStateOf(0) }
+            LaunchedEffect(shoppingOnList) { if (shoppingOnList) tabBarHeight = 0 }
             val twoFingers by vm.voiceTwoFingers.collectAsStateWithLifecycle()
             val voiceOn by vm.voiceAssistantOn.collectAsStateWithLifecycle()
             CompositionLocalProvider(
@@ -483,14 +488,15 @@ private fun Root(vm: AppViewModel) {
             ) {
                 Scaffold(
                     // a double tap with two fingers, on any screen, opens the voice assistant
-                    modifier = Modifier.twoFingerDoubleTap(voiceOn && twoFingers, vm::requestVoice),
+                    // not on the tabs at the bottom: fingers there are moving between tabs
+                    modifier = Modifier.twoFingerDoubleTap(voiceOn && twoFingers, ignoreBottomPx = { tabBarHeight }, onDoubleTap = vm::requestVoice),
                     snackbarHost = { SystemMessagesHost(systemMessages) },
                     // the ad banner, at the top of every screen except while shopping (a focused mode, no stray taps)
                     topBar = { if (!shoppingOnList) AdBanner() },
                     bottomBar = {
                         // shopping is a focused mode: the list takes the whole screen and has its own way back
                         if (!shoppingOnList) {
-                            Column {
+                            Column(Modifier.onSizeChanged { tabBarHeight = it.height }) {
                                 // the download runs in the background; a strip above the tabs follows it on every screen
                                 AnimatedVisibility(
                                     visible = update is UpdateState.Downloading && dest != Dest.UPDATES,
