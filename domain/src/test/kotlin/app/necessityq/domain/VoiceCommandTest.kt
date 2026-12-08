@@ -216,4 +216,12 @@ class VoiceCommandTest {
         assertEquals(VoiceCommand.Voice(VoiceChange.QUIET), VoiceCommands.parse("תענה רק בכתב"))
         assertEquals(VoiceCommand.Voice(VoiceChange.ALOUD), VoiceCommands.parse("תחזור לדבר"))
     }
+
+    @Test
+    fun `also between products parts them`() {
+        assertEquals(
+            VoiceCommand.Add(listOf("חלב", "שני לחמים", "ביצים", "עגבניות")),
+            VoiceCommands.parse("אני צריך חלב ושני לחמים וגם ביצים ועגבניות"),
+        )
+    }
 }

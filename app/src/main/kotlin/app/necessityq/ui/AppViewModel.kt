@@ -229,8 +229,14 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
 
     /** A new conversation; the chat so far stays above it ([keepChat]), and the greeting fits the moment. */
     private fun newVoiceSession(hid: String, keepChat: Boolean = true): VoiceSession {
-        val conversation = app.necessityq.domain.VoiceConversation(hid, voiceOps, container.voiceBrain, precise = { prefs.voiceAssistantPrecise }) { container.service.householdPeople(hid) }
-        val before = if (!keepChat) emptyList() else voiceSession?.takeIf { it.householdId == hid }?.bubbles?.toList() ?: loadVoiceChat(hid)
+        val conversation = app.necessityq.domain.VoiceConversation(
+            hid, voiceOps, container.voiceBrain,
+            precise = { prefs.voiceAssistantPrecise },
+            people = { container.service.householdPeople(hid) },
+        )
+        val kept = if (!keepChat) emptyList() else voiceSession?.takeIf { it.householdId == hid }?.bubbles?.toList() ?: loadVoiceChat(hid)
+        // an opening line nobody answered is replaced by the new one, not stacked under it
+        val before = if (kept.lastOrNull()?.let { !it.mine && app.necessityq.domain.VoiceReplies.isGreeting(it.text) } == true) kept.dropLast(1) else kept
         val hour = java.time.LocalTime.now().hour
         val greeting = runCatching { conversation.greeting(hour) }.getOrDefault(app.necessityq.domain.VoiceReplies.GREETING)
         return VoiceSession(hid, conversation).also {
