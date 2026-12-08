@@ -29,7 +29,7 @@ import bmesh
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "out")
 FRAMES = 28          # one loop
-SIZE = 384           # pixels; shown at up to 300dp
+SIZE = 1024          # pixels; shown at up to 360dp, about 1000 pixels on a phone
 SAMPLES = 40
 
 bpy.ops.wm.read_factory_settings(use_empty=True)
