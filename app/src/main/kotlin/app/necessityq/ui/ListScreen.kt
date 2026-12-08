@@ -248,16 +248,10 @@ fun ListScreen(
     var showFinish by remember { mutableStateOf(false) }
     var showBin by remember { mutableStateOf(false) }
     val scan = rememberBarcodeScan(vm) { vm.onScanned(it) }
-    // the voice assistant: listens in the app with the microphone permission, or through the system's dialog without it
-    var voiceOpen by remember { mutableStateOf<Boolean?>(null) } // null = closed; true = by the system dialog
-    val voiceContext = androidx.compose.ui.platform.LocalContext.current
-    val micForVoice = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> voiceOpen = !granted }
-    val listen: () -> Unit = {
-        val granted = androidx.core.content.ContextCompat.checkSelfPermission(voiceContext, Manifest.permission.RECORD_AUDIO) ==
-            android.content.pm.PackageManager.PERMISSION_GRANTED
-        if (granted) voiceOpen = false else micForVoice.launch(Manifest.permission.RECORD_AUDIO)
-    }
-    voiceOpen?.let { systemDialog -> VoiceAssistantSheet(vm, systemDialog = systemDialog, onClose = { voiceOpen = null }) }
+    // the voice assistant opens over every screen (VoiceHost, in the main screen)
+    // turned off in the settings: no microphone on the list
+    val voiceOn by vm.voiceAssistantOn.collectAsStateWithLifecycle()
+    val listen: (() -> Unit)? = if (voiceOn) vm::requestVoice else null
     var showStoreDialog by remember { mutableStateOf(false) }
     var addOpen by remember { mutableStateOf(false) }
     val shopping = mode == ListMode.SHOP
@@ -2473,7 +2467,7 @@ private fun QuickAddField(
     onSubmit: () -> Unit,
     onClear: () -> Unit,
     onScan: () -> Unit,
-    onVoice: () -> Unit,
+    onVoice: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     OutlinedTextField(
@@ -2485,7 +2479,7 @@ private fun QuickAddField(
         trailingIcon = {
             if (query.isBlank()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onVoice) {
+                if (onVoice != null) IconButton(onClick = onVoice) {
                     Box(
                         Modifier.size(40.dp).clip(NqShapes.Panel).background(MaterialTheme.colorScheme.primaryContainer),
                         contentAlignment = Alignment.Center,

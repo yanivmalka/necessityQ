@@ -23,12 +23,13 @@ export const MAX_ACTIONS = 15;
 /** Changes to a product. */
 export const ITEM_KINDS = ["add", "bought", "remove", "missing", "quantity", "note", "favorite"] as const;
 /** Actions in the app; the app asks the household before the ones that can't be taken back easily. */
-export const APP_KINDS = ["start_shopping", "finish_shopping", "clear_bought", "clear_list", "open", "recipe"] as const;
+export const APP_KINDS = ["start_shopping", "finish_shopping", "clear_bought", "clear_list", "open", "recipe", "setting_on", "setting_off"] as const;
 export const ACTION_KINDS = [...ITEM_KINDS, ...APP_KINDS] as const;
 /** Screens the app can open (VoiceScreen in the domain module). */
 export const SCREENS = ["LIST", "MENU", "PRICES", "HOME", "HISTORY", "SETTINGS", "MESSAGES", "HELP", "HOUSEHOLD"] as const;
 export const MAX_RECIPES = 40;
 export const MAX_PRODUCTS = 60;
+export const MAX_SETTINGS = 40;
 export type ActionKind = (typeof ACTION_KINDS)[number];
 
 /** category: the supermarket section (Category in the domain module), for "מה נשאר בירקות" and reading by aisle. */
@@ -36,6 +37,8 @@ export interface VoiceListLine { name: string; amount: string | null; bought: bo
 /** A product the household buys, with the amount it buys of it. */
 export interface VoiceProduct { name: string; amount: string | null }
 export interface VoiceExchange { said: string; answer: string }
+/** A setting the assistant may turn on or off (VoiceSettings in the domain module): its key, its name, whether it is on. */
+export interface VoiceSetting { key: string; label: string; on: boolean }
 
 export interface VoiceRequest {
   householdId: string;
@@ -49,6 +52,10 @@ export interface VoiceRequest {
   usual: VoiceProduct[];
   /** What is about to run out by the household's rhythm ("הקבועים", "מה עומד להיגמר"). */
   due: VoiceProduct[];
+  /** Precise mode (a setting): ask the kind or brand and the amount that were not said before adding. */
+  precise: boolean;
+  /** The settings the app lets the assistant change. */
+  settings: VoiceSetting[];
 }
 
 export interface VoiceAction { kind: ActionKind; item: InterpretedItem; text: string | null }
@@ -84,8 +91,14 @@ export function validateVoiceRequest(data: unknown): VoiceRequest | string {
     return said ? [{ said, answer }] : [];
   });
   const people = typeof d.people === "number" && Number.isFinite(d.people) && d.people > 0 && d.people <= 30 ? d.people : null;
+  const settings = (Array.isArray(d.settings) ? d.settings : []).slice(0, MAX_SETTINGS).flatMap((raw) => {
+    const r = raw as Record<string, unknown>;
+    const key = str(r?.key, 40);
+    const label = str(r?.label, 60);
+    return /^[A-Z_]+$/.test(key) && label ? [{ key, label, on: r.on === true }] : [];
+  });
   const recipes = (Array.isArray(d.recipes) ? d.recipes : []).map((r) => str(r, 60)).filter(Boolean).slice(0, MAX_RECIPES);
-  return { householdId: d.householdId, sentence, list, history, people, shopping: d.shopping === true, recipes, usual: products(d.usual), due: products(d.due) };
+  return { householdId: d.householdId, sentence, list, history, people, shopping: d.shopping === true, recipes, usual: products(d.usual), due: products(d.due), precise: d.precise === true, settings };
 }
 
 export const VOICE_JSON_SCHEMA = {
@@ -149,6 +162,7 @@ export function parseVoiceAnswer(json: string | undefined): VoiceAnswer | null {
     if ((APP_KINDS as readonly string[]).includes(kind)) {
       if (kind === "open" && !(SCREENS as readonly string[]).includes(text)) continue;
       if (kind === "recipe" && !text && !r.data.name.trim()) continue;
+      if ((kind === "setting_on" || kind === "setting_off") && !/^[A-Z_]+$/.test(text)) continue;
       if (app.some((x) => x.kind === kind && x.text === (text || null))) continue;
       app.push({ kind, item: { name: str(r.data.name, 60), variant: null, amount: null, unit: null, category: "OTHER" }, text: text || null });
       continue;
@@ -188,7 +202,8 @@ And act in the app (name "", amount 0, unit "none", category "OTHER" for these):
 - clear_bought: move the lines already bought off the list. clear_list: empty the whole list. The app asks them to confirm these two and finish_shopping, so only use them when clearly asked.
 - open: show a screen; text is one of LIST, MENU (recipes and meals), PRICES, HOME, HISTORY (past purchases), SETTINGS, MESSAGES (צ'אט פוד), HELP, HOUSEHOLD (family and sharing).
 - recipe: put the ingredients of a saved recipe on the list; text is the recipe's exact name from the saved recipes you are given. For a dish that is not saved, add its basic products instead.
-You can't do anything else: not change settings, accounts, members or prices, not send messages, not buy or pay. Say so kindly if asked.
+- setting_on / setting_off: turn one of the app's settings on or off ("תכבה את המבצעים", "אני לא רוצה לראות מחירים", "תעשה את המסך בהיר"); text is the exact key of a setting from the settings you are given. Only those settings; when it is already as asked, say so without an action. "אילו הגדרות מופעלות?" is answered from the list, without actions.
+You can't do anything else: not change other settings, accounts, members, permissions or prices, not send messages, not buy or pay. Say so kindly if asked.
 
 Understanding what they mean (this matters most: they talk to you as to a person, not in commands):
 - Speech recognition mishears. Read a word that makes no sense as the grocery word that sounds like it and fits the list or the conversation ("חלה" for "חלב" when they talk about dairy, "קוטג" for "קוטג'"), and use the exact line name from the list when they mean a line.
@@ -203,7 +218,14 @@ Understanding what they mean (this matters most: they talk to you as to a person
 - "כרגיל", "הרגיל", "כמו תמיד" ("תוסיף חלב כרגיל"): add it with the amount and kind from what the household usually buys. If it is not there, add it without an amount and say you don't know their usual yet.
 - "הקבועים", "מה שאנחנו קונים כל שבוע", "תשלים את מה שחסר": add what is about to run out (given below), leaving out what is already on the list. "מה עומד להיגמר?" is answered from that, without actions.
 - A question about one section ("מה נשאר בירקות", "מה צריך מהמקרר", "יש משהו בקפואים?") is answered from the open list lines of that section only. When asked to read the list, read it by section in the supermarket's order (PRODUCE, DAIRY, BAKERY, MEAT_FISH, PANTRY, BREAKFAST_SNACKS, DRINKS, FROZEN, CLEANING, TOILETRIES, BABY, OTHER; while shopping, the chilled ones DAIRY, MEAT_FISH, FROZEN last), naming each section in Hebrew.
+- The same product said twice in one sentence ("ביצים וביצים") is one add, never two: ask how many they need ("שמעתי ביצים פעמיים. כמה ביצים צריך?").
 - A "yes" or "no" with more words answers your last question: "כן, אבל בלי הלחם" does what you offered, without the bread.
+
+Precise mode (only when the message says PRECISE MODE IS ON; otherwise ignore this part):
+- The household wants every product exact. Before adding a product, check that its kind or brand and its amount are known: said now, said earlier in the conversation, or in what the household usually buys.
+- If something is missing, do not add it yet: ask one short question about what is missing, with no add action for it ("איזה ביצים, ובכמה? למשל תריסר L של תנובה"). When the household has a usual for it, offer that ("כמו תמיד, 2 ליטר חלב 3%?") and on a yes add it so.
+- When several products are missing details, add the ones that are complete and ask about one or two at a time.
+- When they answer, add it with the amount and with the kind and brand in variant ("L תנובה", "3% טרה"). If they say it does not matter ("לא משנה", "סתם", "מה שיש"), add it as said, without asking again.
 
 How to answer:
 - reply: one or two short, warm, natural Hebrew sentences to be spoken aloud. No lists with symbols, no emoji, no markdown. Say what you did ("הוספתי עגבניות, ביצים ובצל לשקשוקה"). Address the person without assuming gender (prefer plural or neutral forms).
@@ -226,9 +248,13 @@ export function voiceUserMessage(req: VoiceRequest): string {
   const history = req.history.length === 0
     ? "(this is the first sentence)"
     : req.history.map((h) => `They said: ${h.said}\nYou answered: ${h.answer}`).join("\n");
-  const mode = req.shopping ? "They are now shopping (in the supermarket).\n" : "They are now preparing the list (not shopping).\n";
+  const mode = (req.shopping ? "They are now shopping (in the supermarket).\n" : "They are now preparing the list (not shopping).\n")
+    + (req.precise ? "PRECISE MODE IS ON: ask the kind or brand and the amount before adding (see the rules).\n" : "");
   const recipes = req.recipes.length === 0 ? "No saved recipes." : `Saved recipes: ${req.recipes.join(", ")}.`;
-  return `${people}${mode}${recipes}\n\nWhat the household usually buys (the usual amount):\n<usual>\n${usual}\n</usual>\n\nAbout to run out by their rhythm:\n<due>\n${due}\n</due>\n\nThe shopping list now (section in braces):\n<list>\n${list}\n</list>\n\nThe conversation so far:\n<conversation>\n${history}\n</conversation>\n\nWhat they said now:\n<said>${req.sentence}</said>`;
+  const settings = req.settings.length === 0
+    ? "None."
+    : req.settings.map((s) => `- ${s.key}: ${s.label} (${s.on ? "on" : "off"})`).join("\n");
+  return `${people}${mode}${recipes}\n\nSettings you may turn on or off (key: name (now)):\n<settings>\n${settings}\n</settings>\n\nWhat the household usually buys (the usual amount):\n<usual>\n${usual}\n</usual>\n\nAbout to run out by their rhythm:\n<due>\n${due}\n</due>\n\nThe shopping list now (section in braces):\n<list>\n${list}\n</list>\n\nThe conversation so far:\n<conversation>\n${history}\n</conversation>\n\nWhat they said now:\n<said>${req.sentence}</said>`;
 }
 
 /** Is this the model refusing the thinking setting (a model that does not take it), rather than a real failure? */

@@ -12,7 +12,12 @@ class VoiceConversationTest {
         val lines = names.mapIndexed { i, n -> line("$i", n) }.toMutableList()
         private var next = 100
 
-        override fun lines() = lines.toList()
+        /** Like the app: the list read back lags behind an add until the turn is over ([sync]). */
+        var lagging = false
+        private var seen: List<ListLine>? = null
+        fun sync() { seen = null }
+
+        override fun lines() = if (lagging) (seen ?: lines.toList().also { seen = it }) else lines.toList()
         override fun known() = emptyList<ItemIdentity>()
         override suspend fun addText(text: String): String? {
             val parsed = QuickEntryParser.parse(text) ?: return null
@@ -21,7 +26,8 @@ class VoiceConversationTest {
         }
         override suspend fun addItem(item: ProposedItem): String { put(item.identity, item.quantity); return item.identity.displayName }
         private fun put(identity: ItemIdentity, quantity: Quantity?) {
-            val i = lines.indexOfFirst { it.itemId == identity.id && it.status == LineStatus.NEEDED }
+            val now = lines()
+            val i = if (now.none { it.itemId == identity.id && it.status == LineStatus.NEEDED }) -1 else lines.indexOfFirst { it.itemId == identity.id && it.status == LineStatus.NEEDED }
             if (i >= 0) lines[i] = lines[i].copy(quantity = quantity) else lines += line("${next++}", identity.displayName).copy(quantity = quantity)
         }
         private fun set(line: ListLine, change: (ListLine) -> ListLine) { val i = lines.indexOfFirst { it.id == line.id }; lines[i] = change(lines[i]) }
@@ -56,6 +62,9 @@ class VoiceConversationTest {
         override fun dueItems() = due
         var usual = listOf<ProposedItem>()
         override fun usuals() = usual
+        val switches = mutableMapOf(VoiceSettings.keyOf(Feature.PROMOS) to true, VoiceSettings.PRECISE to false)
+        override fun settings() = switches.toMap()
+        override suspend fun setSetting(key: String, on: Boolean) { switches[key] = on }
 
         fun status(name: String) = lines.single { it.displayName == name }.status
         fun open() = lines.filter { it.status == LineStatus.NEEDED }.map { it.displayName }
@@ -97,6 +106,76 @@ class VoiceConversationTest {
         talk.respond("תבטל")
         assertTrue(list.open().isEmpty())
         assertEquals(VoiceReplies.NOTHING_TO_UNDO, talk.respond("תבטל").text)
+    }
+
+    @Test
+    fun `the same product said twice is one line, and how many is asked`() = runBlocking {
+        val list = FakeList().apply { lagging = true }
+        val talk = VoiceConversation("h", list, brain = null)
+        assertEquals("הוספתי ביצים. שמעתי ביצים פעמיים ורשמתי פעם אחת. כמה ביצים צריך?", talk.respond("תוסיף ביצים וביצים").text)
+        list.sync()
+        assertEquals(listOf("ביצים"), list.open())
+        talk.respond("שתיים")
+        assertEquals(2.0, list.lines.single().quantity?.amount ?: 0.0, 0.0)
+    }
+
+    @Test
+    fun `precise mode asks the model before adding, and says so to it`() = runBlocking {
+        val list = FakeList()
+        val brain = FakeBrain(mapOf("תוסיף ביצים" to VoiceTurn(emptyList(), "איזה ביצים, ובכמה?", end = false)))
+        val talk = VoiceConversation("h", list, brain, precise = { true })
+        assertEquals("איזה ביצים, ובכמה?", talk.respond("תוסיף ביצים").text)
+        assertTrue(list.open().isEmpty())
+        assertTrue(brain.lastState!!.precise)
+    }
+
+    @Test
+    fun `precise mode without the model asks the amount itself`() = runBlocking {
+        val list = FakeList()
+        val talk = VoiceConversation("h", list, brain = null, precise = { true })
+        assertEquals("הוספתי חלב. כמה חלב צריך?", talk.respond("תוסיף חלב").text)
+        talk.respond("2 ליטר")
+        assertEquals(2.0, list.lines.single().quantity?.amount ?: 0.0, 0.0)
+        // what is said with its amount is not asked about
+        assertEquals("הוספתי לחם. מה עוד?", talk.respond("תוסיף 2 לחם").text)
+    }
+
+    @Test
+    fun `a setting is turned off and on by voice, and undo puts it back`() = runBlocking {
+        val list = FakeList()
+        val talk = VoiceConversation("h", list, brain = null)
+        val promos = VoiceSettings.keyOf(Feature.PROMOS)
+        assertEquals("כיביתי: מבצעים. אפשר להגיד תבטל.", talk.respond("תכבה את המבצעים").text)
+        assertEquals(false, list.switches[promos])
+        talk.respond("תבטל")
+        assertEquals(true, list.switches[promos])
+        assertEquals("הפעלתי: מצב מדויק.", talk.respond("תפעיל מצב מדויק").text)
+        assertEquals("מצב מדויק כבר מופעל.", talk.respond("תפעיל את המצב המדויק").text)
+        assertTrue(list.open().isEmpty())
+    }
+
+    @Test
+    fun `the model turns a setting off by its key, and is told the settings`() = runBlocking {
+        val list = FakeList()
+        val promos = VoiceSettings.keyOf(Feature.PROMOS)
+        val brain = FakeBrain(mapOf("אני לא רוצה לראות מבצעים" to VoiceTurn(
+            listOf(VoiceAction(VoiceAction.Kind.SETTING_OFF, item(""), promos), VoiceAction(VoiceAction.Kind.SETTING_ON, item(""), "NOPE")),
+            "", end = false,
+        )))
+        val talk = VoiceConversation("h", list, brain)
+        val said = talk.respond("אני לא רוצה לראות מבצעים").text
+        assertEquals("כיביתי: מבצעים. אפשר להגיד תבטל. ${VoiceReplies.NO_SUCH_SETTING}", said)
+        assertEquals(false, list.switches[promos])
+        assertTrue(brain.lastState!!.settings.any { it.key == promos && it.label == "מבצעים" })
+    }
+
+    @Test
+    fun `settings are found by their names, and a product is not a setting`() {
+        assertEquals(VoiceSettings.keyOf(Feature.MENU_TAB), VoiceSettings.parse("תכבה את לשונית התפריט")?.first?.key)
+        assertEquals(VoiceSettings.keyOf(Feature.PRICES), VoiceSettings.parse("תסתיר את המחירים")?.first?.key)
+        assertEquals(true, VoiceSettings.parse("תדליק תצוגה בהירה")?.second)
+        assertEquals(null, VoiceSettings.parse("תחזיר את החלב"))
+        assertEquals(null, VoiceSettings.parse("תוסיף מבצעים"))
     }
 
     @Test

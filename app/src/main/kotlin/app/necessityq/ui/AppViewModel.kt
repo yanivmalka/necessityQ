@@ -229,7 +229,7 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
 
     /** A new conversation; the chat so far stays above it ([keepChat]), and the greeting fits the moment. */
     private fun newVoiceSession(hid: String, keepChat: Boolean = true): VoiceSession {
-        val conversation = app.necessityq.domain.VoiceConversation(hid, voiceOps, container.voiceBrain) { container.service.householdPeople(hid) }
+        val conversation = app.necessityq.domain.VoiceConversation(hid, voiceOps, container.voiceBrain, precise = { prefs.voiceAssistantPrecise }) { container.service.householdPeople(hid) }
         val before = if (!keepChat) emptyList() else voiceSession?.takeIf { it.householdId == hid }?.bubbles?.toList() ?: loadVoiceChat(hid)
         val hour = java.time.LocalTime.now().hour
         val greeting = runCatching { conversation.greeting(hour) }.getOrDefault(app.necessityq.domain.VoiceReplies.GREETING)
@@ -258,6 +258,25 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
     var voiceAssistantSpeaks: Boolean
         get() = prefs.voiceAssistantSpeaks
         set(v) { prefs.voiceAssistantSpeaks = v }
+
+    /** Precise mode of the voice assistant (asks kind, brand and amount); remembered on the phone. */
+    val voiceAssistantPreciseState = MutableStateFlow(prefs.voiceAssistantPrecise)
+    var voiceAssistantPrecise: Boolean
+        get() = prefs.voiceAssistantPrecise
+        set(v) { prefs.voiceAssistantPrecise = v; voiceAssistantPreciseState.value = v }
+
+    /** A double tap with two fingers opens the voice assistant from any screen; remembered on the phone. */
+    val voiceTwoFingers = MutableStateFlow(prefs.voiceTwoFingers)
+    fun setVoiceTwoFingers(on: Boolean) { prefs.voiceTwoFingers = on; voiceTwoFingers.value = on }
+
+    private val _voiceRequests = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    /** Asked to open the voice assistant (the list's microphone, two fingers on any screen): the main screen opens it. */
+    val voiceRequests: SharedFlow<Unit> = _voiceRequests
+    fun requestVoice() { if (voiceAssistantOn.value) _voiceRequests.tryEmit(Unit) }
+
+    /** The voice assistant is on at all (a setting); off, nothing opens it. */
+    val voiceAssistantOn = MutableStateFlow(prefs.voiceAssistantOn)
+    fun setVoiceAssistantOn(on: Boolean) { prefs.voiceAssistantOn = on; voiceAssistantOn.value = on }
 
     /** How fast the voice assistant speaks; remembered on the phone. */
     var voiceAssistantSpeed: app.necessityq.domain.AssistantSpeed
@@ -380,6 +399,41 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
                 .sortedByDescending { it.frequencyScore }
                 .take(60)
                 .map { app.necessityq.domain.ProposedItem(it.identity, it.typicalQuantity) }
+
+        // the on / off settings the assistant may change ("תכבה את המבצעים"), as the settings screen changes them
+        override fun settings(): Map<String, Boolean> {
+            val s = app.necessityq.domain.VoiceSettings
+            val d = display.value
+            return app.necessityq.domain.Feature.entries.associate { s.keyOf(it) to (it in features.value) } + mapOf(
+                s.BRIGHT to brightTheme.value,
+                s.PRECISE to prefs.voiceAssistantPrecise,
+                s.TWO_FINGERS to voiceTwoFingers.value,
+                s.CHAT_SOUND to chatSound.value,
+                s.LOUD_MENTIONS to loudMentions.value,
+                s.AUTO_CHECK_UPDATES to autoCheckUpdates.value,
+                s.AUTO_INSTALL_UPDATES to autoInstallUpdates.value,
+                s.SHOW_TOTAL to d.showTotal,
+                s.SHOW_FAVORITE to d.showFavorite,
+                s.CHILLED_LAST to d.chilledLast,
+            )
+        }
+
+        override suspend fun setSetting(key: String, on: Boolean) {
+            val s = app.necessityq.domain.VoiceSettings
+            s.featureOf(key)?.let { setFeatures(features.value.with(it, on)); return }
+            when (key) {
+                s.BRIGHT -> setBrightTheme(on)
+                s.PRECISE -> voiceAssistantPrecise = on
+                s.TWO_FINGERS -> setVoiceTwoFingers(on)
+                s.CHAT_SOUND -> setChatSound(on)
+                s.LOUD_MENTIONS -> setLoudMentions(on)
+                s.AUTO_CHECK_UPDATES -> setAutoCheckUpdates(on)
+                s.AUTO_INSTALL_UPDATES -> setAutoInstallUpdates(on)
+                s.SHOW_TOTAL -> setDisplay(display.value.copy(showTotal = on))
+                s.SHOW_FAVORITE -> setDisplay(display.value.copy(showFavorite = on))
+                s.CHILLED_LAST -> setDisplay(display.value.copy(chilledLast = on))
+            }
+        }
     }
 
     private val _voiceScreen = MutableSharedFlow<app.necessityq.domain.VoiceScreen>(extraBufferCapacity = 1)
