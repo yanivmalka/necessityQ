@@ -1448,6 +1448,10 @@ private fun SwipeableTile(left: SwipeAction?, right: SwipeAction?, content: @Com
 }
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
+/** Demo (voice-chat development): "סודה מי עדן" is shown in bold red on the list. */
+private fun isHighlightedProduct(name: String): Boolean =
+    name.replace(Regex("\\s+"), " ").trim().contains("סודה מי עדן")
+
 @Composable
 private fun ProductTile(
     line: ListLine,
@@ -1562,10 +1566,16 @@ private fun ProductTile(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalArrangement = Arrangement.spacedBy(3.dp),
                                 ) {
+                                    val highlighted = isHighlightedProduct(line.displayName)
+                                    val nameStyle = if (highlighted) ProductNameStyle.copy(fontWeight = FontWeight.Bold) else ProductNameStyle
                                     Text(
                                         line.displayName,
-                                        style = if (bought) ProductNameStyle.copy(textDecoration = androidx.compose.ui.text.style.TextDecoration.LineThrough) else ProductNameStyle,
-                                        color = if (bought) MaterialTheme.colorScheme.onSurfaceVariant else Color.Unspecified,
+                                        style = if (bought) nameStyle.copy(textDecoration = androidx.compose.ui.text.style.TextDecoration.LineThrough) else nameStyle,
+                                        color = when {
+                                            bought -> MaterialTheme.colorScheme.onSurfaceVariant
+                                            highlighted -> Color(0xFFD32F2F)
+                                            else -> Color.Unspecified
+                                        },
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                     )
