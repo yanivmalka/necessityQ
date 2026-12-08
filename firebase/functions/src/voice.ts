@@ -21,7 +21,7 @@ export const MAX_REPLY = 400;
 export const MAX_ACTIONS = 15;
 
 /** Changes to a product. */
-export const ITEM_KINDS = ["add", "bought", "remove", "missing", "quantity", "note", "favorite"] as const;
+export const ITEM_KINDS = ["add", "bought", "remove", "missing", "quantity", "note", "favorite", "reopen", "unfavorite"] as const;
 /** Actions in the app; the app asks the household before the ones that can't be taken back easily. */
 export const APP_KINDS = ["start_shopping", "finish_shopping", "clear_bought", "clear_list", "open", "recipe", "setting_on", "setting_off"] as const;
 export const ACTION_KINDS = [...ITEM_KINDS, ...APP_KINDS] as const;
@@ -30,6 +30,7 @@ export const SCREENS = ["LIST", "MENU", "PRICES", "HOME", "HISTORY", "SETTINGS",
 export const MAX_RECIPES = 40;
 export const MAX_PRODUCTS = 60;
 export const MAX_SETTINGS = 40;
+export const MAX_SETTING_ABOUT = 300;
 export type ActionKind = (typeof ACTION_KINDS)[number];
 
 /** category: the supermarket section (Category in the domain module), for "מה נשאר בירקות" and reading by aisle. */
@@ -37,8 +38,11 @@ export interface VoiceListLine { name: string; amount: string | null; bought: bo
 /** A product the household buys, with the amount it buys of it. */
 export interface VoiceProduct { name: string; amount: string | null }
 export interface VoiceExchange { said: string; answer: string }
-/** A setting the assistant may turn on or off (VoiceSettings in the domain module): its key, its name, whether it is on. */
-export interface VoiceSetting { key: string; label: string; on: boolean }
+/**
+ * A setting the assistant may turn on or off (VoiceSettings in the domain module): its key, its name, whether it is
+ * on, and what it does (about, to explain it when asked; "" from an app that does not send it).
+ */
+export interface VoiceSetting { key: string; label: string; on: boolean; about: string }
 
 export interface VoiceRequest {
   householdId: string;
@@ -95,7 +99,7 @@ export function validateVoiceRequest(data: unknown): VoiceRequest | string {
     const r = raw as Record<string, unknown>;
     const key = str(r?.key, 40);
     const label = str(r?.label, 60);
-    return /^[A-Z_]+$/.test(key) && label ? [{ key, label, on: r.on === true }] : [];
+    return /^[A-Z_]+$/.test(key) && label ? [{ key, label, on: r.on === true, about: str(r?.about, MAX_SETTING_ABOUT) }] : [];
   });
   const recipes = (Array.isArray(d.recipes) ? d.recipes : []).map((r) => str(r, 60)).filter(Boolean).slice(0, MAX_RECIPES);
   return { householdId: d.householdId, sentence, list, history, people, shopping: d.shopping === true, recipes, usual: products(d.usual), due: products(d.due), precise: d.precise === true, settings };
@@ -194,15 +198,16 @@ export const VOICE_SYSTEM_PROMPT = `You are the voice assistant of an Israeli ho
 You can change the list with actions:
 - add: put a grocery item on the list. name is the generic product in Hebrew as written on a shopping list ("גבינה צהובה", "חזה עוף"), without brand or package size. Keep the product that was said: never replace it with a broader group or another product ("שעועית ירוקה" stays "שעועית ירוקה", not "ירקות קפואים"; "ספגטי" stays "ספגטי"); if a word was misheard, fix it to the product that sounds like it, not to its section; variant only for a kind that matters ("5%", "ללא לקטוז"), else ""; amount and unit only when said or clearly implied, else 0 and "none" (units: piece, package, kilogram, gram, liter, milliliter); category: the supermarket section.
 - bought: the household bought a line of the list. remove: take a line off the list. missing: a line is urgently missing at home (the household is notified).
-- quantity: set the amount of a line (amount and unit as said). note: set a line's note (the note in text, e.g. "3%", "רק של תנובה"). favorite: mark a line as a favourite.
-  For bought, remove, missing, quantity, note and favorite, name must be the exact name of a line in the list you are given. When they talk about a group ("כל הירקות", "את כל מה שקשור לשקשוקה"), make one action per matching line.
+- quantity: set the amount of a line (amount and unit as said). note: set a line's note (the note in text, e.g. "3%", "רק של תנובה"). favorite: mark a line as a favourite. unfavorite: it is no longer a favourite.
+- reopen: take back a mark on a line: one marked [bought] is to buy again ("לא קניתי את החלב", "בעצם עוד לא לקחנו לחם"), one marked [missing] is not missing any more ("מצאתי ביצים", "החלב לא נגמר"). To take a line off the list ("תבטל את הלחם" on a line with no mark), use remove.
+  For bought, remove, missing, quantity, note, favorite, unfavorite and reopen, name must be the exact name of a line in the list you are given. When they talk about a group ("כל הירקות", "את כל מה שקשור לשקשוקה"), make one action per matching line.
 
 And act in the app (name "", amount 0, unit "none", category "OTHER" for these):
 - start_shopping: they are going out to shop or are at the supermarket. finish_shopping: they finished the shopping trip.
 - clear_bought: move the lines already bought off the list. clear_list: empty the whole list. The app asks them to confirm these two and finish_shopping, so only use them when clearly asked.
 - open: show a screen; text is one of LIST, MENU (recipes and meals), PRICES, HOME, HISTORY (past purchases), SETTINGS, MESSAGES (צ'אט פוד), HELP, HOUSEHOLD (family and sharing).
 - recipe: put the ingredients of a saved recipe on the list; text is the recipe's exact name from the saved recipes you are given. For a dish that is not saved, add its basic products instead.
-- setting_on / setting_off: turn one of the app's settings on or off ("תכבה את המבצעים", "אני לא רוצה לראות מחירים", "תעשה את המסך בהיר"); text is the exact key of a setting from the settings you are given. Only those settings; when it is already as asked, say so without an action. "אילו הגדרות מופעלות?" is answered from the list, without actions.
+- setting_on / setting_off: turn one of the app's settings on or off ("תכבה את המבצעים", "אני לא רוצה לראות מחירים", "תעשה את המסך בהיר"); text is the exact key of a setting from the settings you are given. Only those settings; when it is already as asked, say so without an action. "אילו הגדרות מופעלות?" is answered from the list, without actions. To help them understand a setting ("מה זה מצב מדויק?", "מה עושים המבצעים?", "איזו הגדרה תעזור לי לחסוך?"), explain it in one or two sentences from its description, say whether it is on now, and offer to turn it on or off, without an action until they ask.
 You can't do anything else: not change other settings, accounts, members, permissions or prices, not send messages, not buy or pay. Say so kindly if asked.
 
 Understanding what they mean (this matters most: they talk to you as to a person, not in commands):
@@ -253,8 +258,8 @@ export function voiceUserMessage(req: VoiceRequest): string {
   const recipes = req.recipes.length === 0 ? "No saved recipes." : `Saved recipes: ${req.recipes.join(", ")}.`;
   const settings = req.settings.length === 0
     ? "None."
-    : req.settings.map((s) => `- ${s.key}: ${s.label} (${s.on ? "on" : "off"})`).join("\n");
-  return `${people}${mode}${recipes}\n\nSettings you may turn on or off (key: name (now)):\n<settings>\n${settings}\n</settings>\n\nWhat the household usually buys (the usual amount):\n<usual>\n${usual}\n</usual>\n\nAbout to run out by their rhythm:\n<due>\n${due}\n</due>\n\nThe shopping list now (section in braces):\n<list>\n${list}\n</list>\n\nThe conversation so far:\n<conversation>\n${history}\n</conversation>\n\nWhat they said now:\n<said>${req.sentence}</said>`;
+    : req.settings.map((s) => `- ${s.key}: ${s.label} (${s.on ? "on" : "off"})${s.about ? ` — ${s.about}` : ""}`).join("\n");
+  return `${people}${mode}${recipes}\n\nSettings you may turn on or off (key: name (now) — what it does):\n<settings>\n${settings}\n</settings>\n\nWhat the household usually buys (the usual amount):\n<usual>\n${usual}\n</usual>\n\nAbout to run out by their rhythm:\n<due>\n${due}\n</due>\n\nThe shopping list now (section in braces):\n<list>\n${list}\n</list>\n\nThe conversation so far:\n<conversation>\n${history}\n</conversation>\n\nWhat they said now:\n<said>${req.sentence}</said>`;
 }
 
 /** Is this the model refusing the thinking setting (a model that does not take it), rather than a real failure? */
