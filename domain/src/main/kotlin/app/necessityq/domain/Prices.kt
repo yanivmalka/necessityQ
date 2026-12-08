@@ -189,10 +189,11 @@ object PriceData {
         return products.asSequence()
             .filter { p ->
                 if (p.code == code) return@filter true
-                val hay = HebrewText.matchKey("${p.name} ${p.brand} ${p.code}")
-                if (words.all { hay.contains(it) }) return@filter true
+                // standard names and cut words too: "גבינה לבנה" finds "גב' לבנה 5%" (see [ProductNames])
+                val hay = ProductNames.searchKey(p.name, p.brand) + " " + p.code
+                if (ProductNames.matches(hay, ProductNames.abbreviations(p.name), words)) return@filter true
                 // singular/plural: "עגבניות" finds "עגבניה"
-                val hayStems = HebrewStem.words("${p.name} ${p.brand}")
+                val hayStems = HebrewStem.words("${p.name} ${p.brand} " + ProductNames.standard(p.name).joinToString(" "))
                 stems.all { s -> HebrewStem.matchesAny(hayStems, s) }
             }
             .sortedWith(compareBy<BranchProduct>({ if (it.code == code) 0 else 1 }, { it.name.length }, { it.price }))
@@ -213,7 +214,7 @@ object PriceData {
         val hits = ArrayList<BranchProduct>()
         for (i in index.entries.indices) {
             val (p, key) = index.entries[i]
-            val direct = p.code == code || words.all { key.contains(it) || p.code.contains(it) }
+            val direct = p.code == code || words.all { key.contains(it) || p.code.contains(it) || ProductNames.fitsAbbreviation(it, index.abbreviations[i]) }
             val hit = if (stems) !direct && queryStems.all { s -> HebrewStem.matchesAny(index.stems[i], s) } else direct
             if (hit) hits += p
         }
@@ -424,8 +425,14 @@ object UnitPrices {
 
 /** Products of a branch with their search keys computed once (searching runs per list item). */
 class ProductIndex(val branchId: String, val updatedAtMillis: Long, products: List<BranchProduct>) {
-    internal val entries: List<Pair<BranchProduct, String>> = products.map { it to HebrewText.matchKey("${it.name} ${it.brand}") }
-    internal val stems: List<List<String>> = products.map { HebrewStem.words(it.name + " " + it.brand) }
+    /** Standard names of each product ([ProductNames.standard]): "גבינה לבנה" for "גב' לבנה 5%". */
+    internal val standard: List<List<String>> = products.map { ProductNames.standard(it.name) }
+    /** Search key: name, brand, the name with punctuation as spaces, and the standard names. */
+    internal val entries: List<Pair<BranchProduct, String>> = products.map { it to ProductNames.searchKey(it.name, it.brand) }
+    /** Stems of the name and brand, then those of the standard names (the first stem is still the name's own). */
+    internal val stems: List<List<String>> = products.mapIndexed { i, it -> HebrewStem.words(it.name + " " + it.brand + " " + standard[i].joinToString(" ")) }
+    /** Cut words of each name ("גב'" → "גב"), which a typed word may continue. */
+    internal val abbreviations: List<List<String>> = products.map { ProductNames.abbreviations(it.name) }
     internal val byCode: Map<String, BranchProduct> = products.associateBy { it.code }
 }
 
@@ -449,15 +456,19 @@ object ItemPrices {
             HebrewText.matchKey(percent.replace(variantKey, " ")).split(' ').filter { it !in ItemSearch.looseVariantWords }.joinToString(" "),
         )
         // an item on the list is a specific kind of product: "שוקיים" is not "שוקו" (a search, below, may be looser)
-        fun has(words: List<String>, stem: String) = HebrewStem.matchesAny(words, stem, exact = true)
+        fun has(i: Int, stem: String) =
+            HebrewStem.matchesAny(index.stems[i], stem, exact = true) || ProductNames.fitsAbbreviation(stem, index.abbreviations[i])
         val matches = index.entries.indices.filter { i ->
             val (_, key) = index.entries[i]
-            val words = index.stems[i]
-            stems.all { has(words, it) } &&
-                otherVariantStems.all { has(words, it) } &&
+            stems.all { has(i, it) } &&
+                otherVariantStems.all { has(i, it) } &&
                 percents.all { p -> Regex("""(?<![\d.])${Regex.escape(p)}""").containsMatchIn(key) }
         }
-        val leading = matches.filter { i -> index.stems[i].firstOrNull()?.startsWith(stems.first()) == true || index.entries[i].second.startsWith(nameKey) }
+        val leading = matches.filter { i ->
+            index.stems[i].firstOrNull()?.startsWith(stems.first()) == true || index.entries[i].second.startsWith(nameKey) ||
+                // the item is the product's standard name ("גבינה לבנה" for "גב' לבנה 5%")
+                index.standard[i].any { HebrewText.matchKey(it) == nameKey && ProductNames.startsAs(index.entries[i].first.name, it) }
+        }
         val found = leading.ifEmpty { matches }.map { index.entries[it].first }
         // produce: the fresh item sold by the kilo, not pickles or juice that share its name
         val fresh = if (PieceWeights.gramsPerPiece(name) != null) found.filter { it.soldByWeight } else emptyList()
