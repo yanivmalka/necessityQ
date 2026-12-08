@@ -18,6 +18,9 @@ package app.necessityq.domain
  * [StartShopping], "סיימתי לקנות" → [FinishShopping], "תנקה את מה שנקנה" → [ClearBought], "תמחק את כל הרשימה" →
  * [ClearList], "תוסיף את המתכון של שקשוקה" → [AddRecipe], "תבנה רשימה לשבוע" → [WeekList], "תפתח את המחירים" → [Open].
  *
+ * Taking back one item: "לא קניתי את החלב", "תחזיר את הלחם לרשימה", "מצאתי ביצים" → [Reopen]; "תבטל את החלב" →
+ * [Cancel]; "תוריד את הקוטג' מהמועדפים" → [Favorite] off; "תוסיף הערה לחלב 3 אחוז" → [Note].
+ *
  * In a conversation the sentence before counts ([VoiceCommands.parse] with `previous`): after "קניתי חלב",
  * "וגם לחם" is also bought, and after "תוסיף חלב", "תמחק את זה" removes the milk.
  */
@@ -45,7 +48,20 @@ sealed interface VoiceCommand {
     data object No : VoiceCommand
     /** "תשנה את החלב ל-3 ליטר": [amount] as said ("3 ליטר"). */
     data class SetQuantity(val name: String, val amount: String) : VoiceCommand
-    data class Favorite(val names: List<String>) : VoiceCommand
+    /** "תסמן חלב כמועדף" ([on]), "תוריד את החלב מהמועדפים" (not [on]). */
+    data class Favorite(val names: List<String>, val on: Boolean = true) : VoiceCommand
+    /**
+     * "לא קניתי את החלב", "תחזיר את הלחם לרשימה", "מצאתי ביצים": the lines back to plain "to buy": what was marked
+     * bought is not, what was missing is not, and what was removed is back on the list.
+     */
+    data class Reopen(val names: List<String>) : VoiceCommand
+    /** "תבטל את החלב": the line's last mark is taken off (bought, missing), or the line itself when it has none. */
+    data class Cancel(val names: List<String>) : VoiceCommand
+    /**
+     * "תוסיף הערה לחלב 3 אחוז": [said] is what came after "הערה" (the line's name, then the note), told apart by the
+     * conversation, which knows the lines; [clear]: "תמחק את ההערה של החלב".
+     */
+    data class Note(val said: String, val clear: Boolean = false) : VoiceCommand
     data object StartShopping : VoiceCommand
     data object FinishShopping : VoiceCommand
     data object ClearBought : VoiceCommand
@@ -200,7 +216,37 @@ object VoiceCommands {
     }
 
     private val quantityVerbs: Set<String> = listOf("תשנה", "תשני", "שנה", "שני", "תעדכן", "תעדכני", "עדכן", "עדכני", "תתקן", "תתקני", "תגדיל", "תגדילי", "תקטין", "תקטיני", "תעלה", "תעלי").map(HebrewText::matchKey).toSet()
-    private val favoriteWords: Set<String> = listOf("מועדף", "כמועדף", "למועדפים", "מועדפים", "במועדפים", "המועדפים").map(HebrewText::matchKey).toSet()
+    private val favoriteWords: Set<String> = listOf("מועדף", "כמועדף", "למועדפים", "מועדפים", "במועדפים", "המועדפים", "מהמועדפים", "ממועדפים", "המועדף", "מועדפת", "כמועדפת").map(HebrewText::matchKey).toSet()
+    /** Words that take a mark off rather than put it on ("תוריד מהמועדפים", "לא מועדף"). */
+    private val unmarkWords: Set<String> = listOf(
+        "תוריד", "תורידי", "הורד", "הורידי", "תמחק", "תמחקי", "מחק", "תסיר", "תסירי", "הסר", "תבטל", "תבטלי", "בטל", "בטלי", "לא", "כבר",
+        "מהמועדפים", "ממועדפים",
+    ).map(HebrewText::matchKey).toSet()
+
+    /** Openings that take one item back to "to buy" ("לא קניתי", "תחזיר", "מצאתי"), longest first. */
+    private val reopenOpenings: List<List<String>> = listOf(
+        "עוד לא קניתי", "עוד לא קנינו", "בעצם לא קניתי", "בעצם לא קנינו", "לא קניתי", "לא קנינו", "לא לקחתי", "לא לקחנו",
+        "תחזיר", "תחזירי", "החזר", "החזירי", "תשחזר", "תשחזרי", "שחזר", "שחזרי", "מצאתי", "מצאנו",
+        "תבטל את הסימון של", "תבטלי את הסימון של", "תבטל את הסימון", "תבטלי את הסימון", "תבטל סימון", "תבטלי סימון",
+        "תוריד את הסימון של", "תורידי את הסימון של", "תוריד את הסימון", "תורידי את הסימון", "תוריד סימון", "תורידי סימון",
+        "תוריד את החסר", "תורידי את החסר", "תוריד חסר", "תורידי חסר",
+    ).map { o -> o.split(' ').map(HebrewText::matchKey) }.sortedByDescending { it.size }
+
+    /** Endings that say a line is not missing after all ("החלב כבר לא חסר", "יש חלב בבית"). */
+    private val notMissingEndings: List<List<String>> = listOf(
+        "כבר לא חסר", "כבר לא חסרה", "כבר לא חסרים", "כבר לא חסרות", "לא חסר", "לא חסרה", "לא חסרים", "לא חסרות", "לא נגמר", "לא נגמרה", "לא נגמרו",
+        "לא נקנה", "לא נקנתה", "לא נקנו",
+    ).map { o -> o.split(' ').map(HebrewText::matchKey) }.sortedByDescending { it.size }
+
+    /** "תבטל את החלב": a verb that cancels one item (not "תבטל" alone, which takes back the last change). */
+    private val cancelVerbs: Set<String> = listOf("תבטל", "תבטלי", "בטל", "בטלי").map(HebrewText::matchKey).toSet()
+
+    /** "הערה" and its forms ("תוסיף הערה לחלב", "תמחק את ההערה של הלחם"). */
+    private val noteWords: Set<String> = listOf("הערה", "ההערה", "הערות", "ההערות", "הערה:", "ההערה:").map(HebrewText::matchKey).toSet()
+    private val clearNoteVerbs: Set<String> = listOf("תמחק", "תמחקי", "מחק", "תוריד", "תורידי", "הורד", "תסיר", "תסירי", "הסר", "תבטל", "תבטלי", "בטל", "תנקה", "תנקי").map(HebrewText::matchKey).toSet()
+
+    /** Words around the items of [Reopen] that are not part of them ("לרשימה", "בבית"). */
+    private val reopenFillers: Set<String> = listOf("את", "לרשימה", "לרשימת", "הקניות", "בחזרה", "בבית", "לנו", "לי", "בעצם", "יש", "ה", "של", "מ").map(HebrewText::matchKey).toSet()
     private val recipeWords: Set<String> = listOf("מתכון", "המתכון", "מתכונים", "המצרכים", "מצרכים", "המרכיבים", "מרכיבים").map(HebrewText::matchKey).toSet()
 
     /** "ל-3", "ל3", "לשלוש", "ל" + "3": the amount a quantity is changed to, or null. */
@@ -231,6 +277,9 @@ object VoiceCommands {
         is VoiceCommand.Remove -> command.names
         is VoiceCommand.Missing -> command.names
         is VoiceCommand.Has -> command.names
+        is VoiceCommand.Favorite -> command.names
+        is VoiceCommand.Reopen -> command.names
+        is VoiceCommand.Cancel -> command.names
         else -> emptyList()
     }
 
@@ -270,10 +319,32 @@ object VoiceCommands {
             }
             return null
         }
-        // "תסמן חלב כמועדף", "תוסיף את הקוטג' למועדפים"
+        // "תוסיף הערה לחלב 3 אחוז", "תמחק את ההערה של הלחם"
+        val noteAt = tokens.indexOfFirst { HebrewText.matchKey(it).trimEnd(':') in noteWords }
+        if (noteAt in 0..3) {
+            val clear = tokens.take(noteAt).any { HebrewText.matchKey(it) in clearNoteVerbs }
+            val said = tokens.drop(noteAt + 1).joinToString(" ").trim()
+            return if (said.isBlank()) null else VoiceCommand.Note(said, clear)
+        }
+        // "תסמן חלב כמועדף", "תוסיף את הקוטג' למועדפים", "תוריד את החלב מהמועדפים"
         if (tokens.any { HebrewText.matchKey(it) in favoriteWords }) {
-            val names = split(tokens.filterNot { k -> HebrewText.matchKey(k).let { it in favoriteWords || it in fillers || verbs.containsKey(it) || it in polite } })
-            return if (names.isEmpty()) null else VoiceCommand.Favorite(resolvePronouns(names, previous))
+            val keys = tokens.map(HebrewText::matchKey)
+            val off = keys.any { it in unmarkWords && it !in setOf("כבר") }
+            val names = split(tokens.filterNot { k -> HebrewText.matchKey(k).let { it in favoriteWords || it in fillers || verbs.containsKey(it) || it in polite || it in unmarkWords } })
+            return if (names.isEmpty()) null else VoiceCommand.Favorite(resolvePronouns(names, previous), on = !off)
+        }
+        // "לא קניתי את החלב", "תחזיר את הלחם לרשימה", "מצאתי ביצים", "החלב כבר לא חסר"
+        reopenOf(tokens, previous)?.let { return it }
+        // "תבטל את החלב": one item cancelled ("תבטל" alone, or "תבטל את זה", is the undo, matched whole above)
+        if (first in cancelVerbs || (first in polite && HebrewText.matchKey(tokens.getOrNull(1) ?: "") in cancelVerbs)) {
+            val rest = tokens.dropWhile { HebrewText.matchKey(it) in polite || HebrewText.matchKey(it) in cancelVerbs }
+            val names = split(rest.filterNot { HebrewText.matchKey(it) in fillers })
+            if (names.isNotEmpty()) {
+                val words = names.singleOrNull()?.split(' ')?.map(HebrewText::matchKey)
+                // "תבטל אותו" with nothing before it is the undo
+                if (words != null && words.all { it in pronouns } && namesOf(previous).isEmpty()) return VoiceCommand.Undo
+                return VoiceCommand.Cancel(resolvePronouns(names, previous))
+            }
         }
         // "תוסיף את המתכון של שקשוקה", "את המצרכים לעוגה"
         if (tokens.any { HebrewText.matchKey(it) in recipeWords }) {
@@ -333,6 +404,30 @@ object VoiceCommands {
             Kind.REMOVE -> VoiceCommand.Remove(parts)
             Kind.MISSING -> VoiceCommand.Missing(parts)
         }
+    }
+
+    /** The [VoiceCommand.Reopen] in [tokens] ("לא קניתי חלב", "החלב לא חסר"), or null. */
+    private fun reopenOf(tokens: List<String>, previous: VoiceCommand?): VoiceCommand? {
+        val keys = tokens.map { HebrewText.matchKey(it).trimEnd(',') }
+        val start = keys.indexOfFirst { it !in polite }.takeIf { it >= 0 } ?: return null
+        val rest = keys.drop(start)
+        val opening = reopenOpenings.firstOrNull { o -> rest.size > o.size && rest.take(o.size) == o }
+        val words: List<String> = when {
+            opening != null -> tokens.drop(start + opening.size)
+            else -> {
+                val ending = notMissingEndings.firstOrNull { e -> rest.size > e.size && rest.takeLast(e.size) == e } ?: return null
+                tokens.drop(start).dropLast(ending.size)
+            }
+        }
+        // "תוריד את הסימון מהחלב": the item joined to "מ"
+        val marked = opening?.lastOrNull()?.let { it.endsWith("סימון") || it.endsWith("חסר") } == true
+        val cleaned = words.mapIndexed { i, w -> if (i == 0 && marked && w.startsWith("מ") && w.length > 3) w.drop(1) else w }
+            .filterNot { HebrewText.matchKey(it) in reopenFillers || HebrewText.matchKey(it) in fillers }
+        val names = split(cleaned)
+        if (names.isEmpty()) return null
+        val resolved = resolvePronouns(names, previous)
+        // "תחזיר אותו" with nothing before it: the last change taken back
+        return if (resolved.isEmpty()) VoiceCommand.Undo else VoiceCommand.Reopen(resolved)
     }
 
     /** "זה" / "אותם" alone stand for the items of the sentence before; without one, nothing is meant. */
@@ -403,8 +498,11 @@ object VoiceCommands {
         val plain = usualWords.fold(" " + keys.joinToString(" ") + " ") { t, w -> t.replace(" $w ", " ") }.split(' ').filter { it.isNotBlank() }
         if (plain.any { it in hesitations || it in talkWords }) return true
         if (corrections.any { c -> keys.windowed(c.size).any { it == c } }) return true
-        // "לא" after the start: "תוסיף חלב לא לחם", "קניתי הכול חוץ... לא את הביצים"
-        if (keys.drop(1).any { it == "לא" || it == "ולא" }) return true
+        // "לא" after the start: "תוסיף חלב לא לחם", "קניתי הכול חוץ... לא את הביצים"; but "עוד לא קניתי חלב" and
+        // "החלב כבר לא חסר" are short commands of their own
+        val plainNo = reopenOpenings.none { o -> keys.size > o.size && keys.take(o.size) == o } &&
+            notMissingEndings.none { e -> keys.size > e.size && keys.takeLast(e.size) == e }
+        if (plainNo && keys.drop(1).any { it == "לא" || it == "ולא" }) return true
         val kinds = keys.mapNotNull { k -> verbs[k] ?: verbs[k.removePrefix("ו")] }.toSet()
         return kinds.size > 1
     }

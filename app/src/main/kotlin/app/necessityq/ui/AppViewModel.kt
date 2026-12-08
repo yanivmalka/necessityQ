@@ -265,6 +265,13 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
         get() = prefs.voiceAssistantSpeaks
         set(v) { prefs.voiceAssistantSpeaks = v }
 
+    /**
+     * The voice assistant shows its conversation in writing (on), or only the cart (off): the conversation is kept and
+     * saved either way. Remembered on the phone; changed from the assistant's menu, the settings, or by voice.
+     */
+    val voiceAssistantChat = MutableStateFlow(prefs.voiceAssistantChat)
+    fun setVoiceAssistantChat(on: Boolean) { prefs.voiceAssistantChat = on; voiceAssistantChat.value = on }
+
     /** Precise mode of the voice assistant (asks kind, brand and amount); remembered on the phone. */
     val voiceAssistantPreciseState = MutableStateFlow(prefs.voiceAssistantPrecise)
     var voiceAssistantPrecise: Boolean
@@ -421,6 +428,7 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
                 s.SHOW_TOTAL to d.showTotal,
                 s.SHOW_FAVORITE to d.showFavorite,
                 s.CHILLED_LAST to d.chilledLast,
+                s.VOICE_CHAT to voiceAssistantChat.value,
             )
         }
 
@@ -438,6 +446,7 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
                 s.SHOW_TOTAL -> setDisplay(display.value.copy(showTotal = on))
                 s.SHOW_FAVORITE -> setDisplay(display.value.copy(showFavorite = on))
                 s.CHILLED_LAST -> setDisplay(display.value.copy(chilledLast = on))
+                s.VOICE_CHAT -> setVoiceAssistantChat(on)
             }
         }
     }

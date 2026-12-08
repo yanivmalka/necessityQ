@@ -288,6 +288,11 @@ class AppPrefs(context: Context) {
         get() = p.getBoolean("voice_assistant_speaks", true)
         set(v) = p.edit().putBoolean("voice_assistant_speaks", v).apply()
 
+    /** The voice assistant shows its conversation in writing; off: only the cart (the conversation is still kept). */
+    var voiceAssistantChat: Boolean
+        get() = p.getBoolean("voice_assistant_chat", true)
+        set(v) = p.edit().putBoolean("voice_assistant_chat", v).apply()
+
     /** Precise mode: the voice assistant asks the kind, brand and amount of what is added before adding it. */
     var voiceAssistantPrecise: Boolean
         get() = p.getBoolean("voice_assistant_precise", false)

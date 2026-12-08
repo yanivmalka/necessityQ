@@ -16,7 +16,9 @@ import android.speech.tts.UtteranceProgressListener
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -237,7 +239,7 @@ private const val LISTEN_IDLE_MS = 2 * 60 * 1000L
  * is understood by the model ([AppViewModel.voiceRespond]). [systemDialog]: no microphone permission, so each turn
  * uses the system's speech dialog instead of listening in the app.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun VoiceAssistantSheet(vm: AppViewModel, systemDialog: Boolean, onClose: () -> Unit) {
     val context = LocalContext.current
@@ -261,6 +263,8 @@ fun VoiceAssistantSheet(vm: AppViewModel, systemDialog: Boolean, onClose: () -> 
     var level by remember { mutableFloatStateOf(0f) }
     var speaks by remember { mutableStateOf(vm.voiceAssistantSpeaks) }
     val precise by vm.voiceAssistantPreciseState.collectAsStateWithLifecycle()
+    // off: only the cart on the screen; the conversation goes on, and is kept and saved, all the same
+    val showChat by vm.voiceAssistantChat.collectAsStateWithLifecycle()
     var canUndo by remember(conversation) { mutableStateOf(conversation.canUndo) }
     var mute by remember { mutableStateOf(false) }
     val wake = remember { Channel<Unit>(Channel.CONFLATED) }
@@ -396,7 +400,8 @@ fun VoiceAssistantSheet(vm: AppViewModel, systemDialog: Boolean, onClose: () -> 
         else -> "דיבור עם העוזר"
     }
 
-    // the sheet fills the screen: the 3D cart in the upper part, over the dimmed app, and the conversation below
+    // the sheet fills the screen: the 3D cart in the upper part, over the dimmed app, and the conversation below;
+    // with the conversation hidden, the cart alone in the middle
     ModalBottomSheet(
         onDismissRequest = onClose,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -414,13 +419,20 @@ fun VoiceAssistantSheet(vm: AppViewModel, systemDialog: Boolean, onClose: () -> 
                     .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClickLabel = "סגירת העוזר", onClick = onClose),
                 contentAlignment = Alignment.Center,
             ) {
-                // as large as the space above the conversation allows, up to 300dp
-                val side = minOf(maxHeight * 0.9f, maxWidth * 0.8f, 300.dp)
+                // as large as the space above the conversation allows, up to 300dp; alone, up to 360dp
+                val side = if (showChat) minOf(maxHeight * 0.9f, maxWidth * 0.8f, 300.dp) else minOf(maxHeight * 0.6f, maxWidth * 0.85f, 360.dp)
                 Box(
                     Modifier
                         .size(side)
                         .clip(CircleShape)
-                        .clickable(role = Role.Button, onClickLabel = tapLabel, onClick = tap)
+                        // without the conversation, a long press on the cart shows it again
+                        .combinedClickable(
+                            role = Role.Button,
+                            onClickLabel = tapLabel,
+                            onLongClickLabel = if (showChat) null else "הצגת השיחה בכתב",
+                            onLongClick = if (showChat) null else ({ vm.setVoiceAssistantChat(true) }),
+                            onClick = tap,
+                        )
                         .semantics {
                             contentDescription = when (phase) {
                                 Phase.LISTENING -> "העוזר מקשיב"
@@ -442,7 +454,7 @@ fun VoiceAssistantSheet(vm: AppViewModel, systemDialog: Boolean, onClose: () -> 
                     )
                 }
             }
-            Surface(
+            if (showChat) Surface(
                 shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
                 color = MaterialTheme.colorScheme.surface,
                 modifier = Modifier.fillMaxWidth(),
@@ -485,6 +497,13 @@ fun VoiceAssistantSheet(vm: AppViewModel, systemDialog: Boolean, onClose: () -> 
                                     onClick = {
                                         vm.voiceAssistantPrecise = !precise
                                         menu = false
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("הסתרת השיחה: רק העגלה") },
+                                    onClick = {
+                                        menu = false
+                                        vm.setVoiceAssistantChat(false)
                                     },
                                 )
                                 DropdownMenuItem(
