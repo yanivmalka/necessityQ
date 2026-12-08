@@ -31,6 +31,11 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.animation.core.Transition
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.runtime.State
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 
 /*
  * Page changes, as in WhatsApp for a right-to-left app: a page that opens slides in from the left edge
@@ -75,6 +80,29 @@ fun <S> AnimatedContentTransitionScope<S>.pageSlide(back: Boolean): ContentTrans
             sizeTransform = null,
         )
     }
+
+/**
+ * How much a page covers what is under it, on [this] page transition: 0 = nothing over it, 1 = a page over it.
+ * Moves with the same timing as [pageSlide], for [underPage].
+ */
+@Composable
+fun <S> Transition<S>.pageCover(covered: (S) -> Boolean): State<Float> =
+    animateFloat(transitionSpec = { fadeSpec() }, label = "cover") { if (covered(it)) 1f else 0f }
+
+/**
+ * What stays under the pages (the tabs): as a page slides over it, it drifts a quarter of the way to the right and
+ * dims, as [pageSlide] moves the page it opened from. Fully covered, it is not drawn (it stays composed).
+ */
+fun Modifier.underPage(cover: () -> Float): Modifier = graphicsLayer {
+    val f = cover()
+    translationX = size.width / 4 * f
+    alpha = if (f >= 1f) 0f else 1f - 0.4f * f
+}
+
+/** No touch passes through this to what lies beneath it (a page over the tabs). */
+fun Modifier.blockTouches(): Modifier = pointerInput(Unit) {
+    awaitPointerEventScope { while (true) awaitPointerEvent() }
+}
 
 /**
  * A full-screen page in a window of its own (a צ'אט פוד conversation, a past conversation) that opens and

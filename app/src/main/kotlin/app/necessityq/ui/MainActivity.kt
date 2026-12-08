@@ -6,6 +6,8 @@ import androidx.activity.OnBackPressedDispatcher
 import androidx.activity.OnBackPressedDispatcherOwner
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.runtime.SideEffect
+import androidx.compose.animation.core.updateTransition
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -516,18 +518,20 @@ private fun Root(vm: AppViewModel) {
                     },
                 ) { padding ->
                     val modifier = Modifier.padding(padding)
-                    // null = the four tabs; any other page opens over them
-                    AnimatedContent(
-                        targetState = dest.takeIf { it !in tabs },
-                        transitionSpec = { pageSlide(back = targetState == null || (initialState == Dest.FAMILY_MEMBER && targetState == Dest.HOUSEHOLD)) },
-                        label = "page",
-                    ) { page ->
-                        // opaque, so the page sliding over another hides it
-                        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-                            when (page) {
-                                null -> {
-                                // a tab that was opened stays built while the tabs are shown: coming back to it is instant,
-                                // and its data keeps flowing (before, every switch rebuilt the whole screen, #140).
+                    // the tabs are always here, under any other page: opening a page (the settings) does not take them down,
+                    // and closing it does not build them again (#140). Another page slides over them, opaque.
+                    val pageTarget = dest.takeIf { it !in tabs }
+                    val pageTransition = updateTransition(pageTarget, label = "page")
+                    val cover by pageTransition.pageCover { it != null }
+                    Box(Modifier.fillMaxSize()) {
+                        Box(
+                            Modifier.fillMaxSize()
+                                .underPage { cover }
+                                // under a page the tabs are not read out by TalkBack
+                                .then(if (pageTarget != null) Modifier.clearAndSetSemantics {} else Modifier)
+                                .background(MaterialTheme.colorScheme.background),
+                        ) {
+                                // a tab that was opened stays built: coming back to it is instant, and its data keeps flowing.
                                 // A tab not opened yet is not built ahead of time.
                                 val opened = remember { mutableStateListOf<Dest>() }
                                 HorizontalPager(
@@ -550,7 +554,7 @@ private fun Root(vm: AppViewModel) {
                                     if (!shown && tab !in opened) return@HorizontalPager
                                     // "back" belongs to the tab on screen: a tab kept aside (a recipe open in the menu) does not catch it
                                     CompositionLocalProvider(
-                                        LocalOnBackPressedDispatcherOwner provides (if (index == pager.currentPage) realBack else idleBack),
+                                        LocalOnBackPressedDispatcherOwner provides (if (index == pager.currentPage && pageTarget == null) realBack else idleBack),
                                     ) {
                                     when (tab) {
                                         Dest.LIST -> ListScreen(
@@ -569,7 +573,13 @@ private fun Root(vm: AppViewModel) {
                                     }
                                     }
                                 }
-                                }
+                        }
+                    pageTransition.AnimatedContent(
+                        transitionSpec = { pageSlide(back = targetState == null || (initialState == Dest.FAMILY_MEMBER && targetState == Dest.HOUSEHOLD)) },
+                    ) { page ->
+                        // opaque, so the page sliding over another hides it; the tabs beneath get no touch
+                        if (page != null) Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).blockTouches()) {
+                            when (page) {
                                 Dest.MESSAGES -> MessagesScreen(vm, modifier, onOpen = { itemId, name -> openChat = itemId to name })
                                 Dest.HISTORY -> HistoryScreen(vm, modifier)
                                 Dest.HOUSEHOLD -> HouseholdScreen(
@@ -609,6 +619,7 @@ private fun Root(vm: AppViewModel) {
                                 Dest.LIST, Dest.MENU, Dest.PRICES, Dest.HOME -> Unit
                             }
                         }
+                    }
                     }
                 }
             // a join link while already in a household: joining another one means leaving this one first
