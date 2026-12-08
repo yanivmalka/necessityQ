@@ -33,6 +33,7 @@ class FirebaseVoiceBrain(private val functions: FirebaseFunctions) : VoiceBrain 
             put("householdId", householdId)
             put("sentence", sentence)
             put("shopping", state.shopping)
+            put("precise", state.precise)
             put("recipes", state.recipes)
             put("list", state.list.map { l ->
                 buildMap<String, Any> {

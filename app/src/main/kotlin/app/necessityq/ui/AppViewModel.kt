@@ -229,7 +229,7 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
 
     /** A new conversation; the chat so far stays above it ([keepChat]), and the greeting fits the moment. */
     private fun newVoiceSession(hid: String, keepChat: Boolean = true): VoiceSession {
-        val conversation = app.necessityq.domain.VoiceConversation(hid, voiceOps, container.voiceBrain) { container.service.householdPeople(hid) }
+        val conversation = app.necessityq.domain.VoiceConversation(hid, voiceOps, container.voiceBrain, precise = { prefs.voiceAssistantPrecise }) { container.service.householdPeople(hid) }
         val before = if (!keepChat) emptyList() else voiceSession?.takeIf { it.householdId == hid }?.bubbles?.toList() ?: loadVoiceChat(hid)
         val hour = java.time.LocalTime.now().hour
         val greeting = runCatching { conversation.greeting(hour) }.getOrDefault(app.necessityq.domain.VoiceReplies.GREETING)
@@ -258,6 +258,11 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
     var voiceAssistantSpeaks: Boolean
         get() = prefs.voiceAssistantSpeaks
         set(v) { prefs.voiceAssistantSpeaks = v }
+
+    /** Precise mode of the voice assistant (asks kind, brand and amount); remembered on the phone. */
+    var voiceAssistantPrecise: Boolean
+        get() = prefs.voiceAssistantPrecise
+        set(v) { prefs.voiceAssistantPrecise = v }
 
     /** How fast the voice assistant speaks; remembered on the phone. */
     var voiceAssistantSpeed: app.necessityq.domain.AssistantSpeed

@@ -131,6 +131,16 @@ describe("voice assistant: the usual, the regulars and the sections", () => {
     expect(m).toContain("- עגבניות {PRODUCE}");
   });
 
+  it("precise mode is told to the model only when the app turns it on", () => {
+    const on = validateVoiceRequest({ householdId: "h1", sentence: "תוסיף ביצים", precise: true });
+    const off = validateVoiceRequest({ householdId: "h1", sentence: "תוסיף ביצים", precise: "yes" });
+    if (typeof on === "string" || typeof off === "string") throw new Error("invalid");
+    expect(on.precise).toBe(true);
+    expect(off.precise).toBe(false);
+    expect(voiceUserMessage(on)).toContain("PRECISE MODE IS ON");
+    expect(voiceUserMessage(off)).not.toContain("PRECISE MODE");
+  });
+
   it("an old app that sends none of them is told nothing is known", () => {
     const r = validateVoiceRequest({ householdId: "h1", sentence: "תוסיף את הקבועים" });
     if (typeof r === "string") throw new Error(r);

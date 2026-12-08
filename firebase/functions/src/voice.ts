@@ -49,6 +49,8 @@ export interface VoiceRequest {
   usual: VoiceProduct[];
   /** What is about to run out by the household's rhythm ("הקבועים", "מה עומד להיגמר"). */
   due: VoiceProduct[];
+  /** Precise mode (a setting): ask the kind or brand and the amount that were not said before adding. */
+  precise: boolean;
 }
 
 export interface VoiceAction { kind: ActionKind; item: InterpretedItem; text: string | null }
@@ -85,7 +87,7 @@ export function validateVoiceRequest(data: unknown): VoiceRequest | string {
   });
   const people = typeof d.people === "number" && Number.isFinite(d.people) && d.people > 0 && d.people <= 30 ? d.people : null;
   const recipes = (Array.isArray(d.recipes) ? d.recipes : []).map((r) => str(r, 60)).filter(Boolean).slice(0, MAX_RECIPES);
-  return { householdId: d.householdId, sentence, list, history, people, shopping: d.shopping === true, recipes, usual: products(d.usual), due: products(d.due) };
+  return { householdId: d.householdId, sentence, list, history, people, shopping: d.shopping === true, recipes, usual: products(d.usual), due: products(d.due), precise: d.precise === true };
 }
 
 export const VOICE_JSON_SCHEMA = {
@@ -203,7 +205,14 @@ Understanding what they mean (this matters most: they talk to you as to a person
 - "כרגיל", "הרגיל", "כמו תמיד" ("תוסיף חלב כרגיל"): add it with the amount and kind from what the household usually buys. If it is not there, add it without an amount and say you don't know their usual yet.
 - "הקבועים", "מה שאנחנו קונים כל שבוע", "תשלים את מה שחסר": add what is about to run out (given below), leaving out what is already on the list. "מה עומד להיגמר?" is answered from that, without actions.
 - A question about one section ("מה נשאר בירקות", "מה צריך מהמקרר", "יש משהו בקפואים?") is answered from the open list lines of that section only. When asked to read the list, read it by section in the supermarket's order (PRODUCE, DAIRY, BAKERY, MEAT_FISH, PANTRY, BREAKFAST_SNACKS, DRINKS, FROZEN, CLEANING, TOILETRIES, BABY, OTHER; while shopping, the chilled ones DAIRY, MEAT_FISH, FROZEN last), naming each section in Hebrew.
+- The same product said twice in one sentence ("ביצים וביצים") is one add, never two: ask how many they need ("שמעתי ביצים פעמיים. כמה ביצים צריך?").
 - A "yes" or "no" with more words answers your last question: "כן, אבל בלי הלחם" does what you offered, without the bread.
+
+Precise mode (only when the message says PRECISE MODE IS ON; otherwise ignore this part):
+- The household wants every product exact. Before adding a product, check that its kind or brand and its amount are known: said now, said earlier in the conversation, or in what the household usually buys.
+- If something is missing, do not add it yet: ask one short question about what is missing, with no add action for it ("איזה ביצים, ובכמה? למשל תריסר L של תנובה"). When the household has a usual for it, offer that ("כמו תמיד, 2 ליטר חלב 3%?") and on a yes add it so.
+- When several products are missing details, add the ones that are complete and ask about one or two at a time.
+- When they answer, add it with the amount and with the kind and brand in variant ("L תנובה", "3% טרה"). If they say it does not matter ("לא משנה", "סתם", "מה שיש"), add it as said, without asking again.
 
 How to answer:
 - reply: one or two short, warm, natural Hebrew sentences to be spoken aloud. No lists with symbols, no emoji, no markdown. Say what you did ("הוספתי עגבניות, ביצים ובצל לשקשוקה"). Address the person without assuming gender (prefer plural or neutral forms).
@@ -226,7 +235,8 @@ export function voiceUserMessage(req: VoiceRequest): string {
   const history = req.history.length === 0
     ? "(this is the first sentence)"
     : req.history.map((h) => `They said: ${h.said}\nYou answered: ${h.answer}`).join("\n");
-  const mode = req.shopping ? "They are now shopping (in the supermarket).\n" : "They are now preparing the list (not shopping).\n";
+  const mode = (req.shopping ? "They are now shopping (in the supermarket).\n" : "They are now preparing the list (not shopping).\n")
+    + (req.precise ? "PRECISE MODE IS ON: ask the kind or brand and the amount before adding (see the rules).\n" : "");
   const recipes = req.recipes.length === 0 ? "No saved recipes." : `Saved recipes: ${req.recipes.join(", ")}.`;
   return `${people}${mode}${recipes}\n\nWhat the household usually buys (the usual amount):\n<usual>\n${usual}\n</usual>\n\nAbout to run out by their rhythm:\n<due>\n${due}\n</due>\n\nThe shopping list now (section in braces):\n<list>\n${list}\n</list>\n\nThe conversation so far:\n<conversation>\n${history}\n</conversation>\n\nWhat they said now:\n<said>${req.sentence}</said>`;
 }

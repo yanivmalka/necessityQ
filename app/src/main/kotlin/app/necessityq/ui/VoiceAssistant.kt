@@ -62,6 +62,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
@@ -258,6 +259,7 @@ fun VoiceAssistantSheet(vm: AppViewModel, systemDialog: Boolean, onClose: () -> 
     var partial by remember { mutableStateOf("") }
     var level by remember { mutableFloatStateOf(0f) }
     var speaks by remember { mutableStateOf(vm.voiceAssistantSpeaks) }
+    var precise by remember { mutableStateOf(vm.voiceAssistantPrecise) }
     var canUndo by remember(conversation) { mutableStateOf(conversation.canUndo) }
     var mute by remember { mutableStateOf(false) }
     val wake = remember { Channel<Unit>(Channel.CONFLATED) }
@@ -474,6 +476,15 @@ fun VoiceAssistantSheet(vm: AppViewModel, systemDialog: Boolean, onClose: () -> 
                                         menu = false
                                         mouth.stop()
                                         session = vm.newVoiceSession()
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("מצב מדויק: שואל סוג, חברה וכמות") },
+                                    leadingIcon = { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.alpha(if (precise) 1f else 0f)) },
+                                    onClick = {
+                                        precise = !precise
+                                        vm.voiceAssistantPrecise = precise
+                                        menu = false
                                     },
                                 )
                                 DropdownMenuItem(
