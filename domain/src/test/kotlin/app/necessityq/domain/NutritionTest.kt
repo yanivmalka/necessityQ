@@ -44,6 +44,16 @@ class NutritionTest {
         assertNull(index.match("קוטג' 5%"))
     }
 
+    /** Regression: match() stemmed every food's name on each call, and a menu of dishes froze the screen for seconds. */
+    @Test fun `matching against a full snapshot is fast`() {
+        val names = listOf("עגבנייה", "מלפפון", "גבינה", "לחם", "אורז", "פסטה", "עוף", "בשר", "דג", "תפוח")
+        val big = NutritionIndex((1..5000).map { NutritionFood(it, "${names[it % names.size]} סוג $it, טרי (מבושל)", kcal = 50.0) })
+        val start = System.nanoTime()
+        repeat(300) { big.match(if (it % 2 == 0) "עגבניות" else "קוטג' 5%") }
+        val ms = (System.nanoTime() - start) / 1_000_000
+        assertTrue("300 matches took $ms ms", ms < 500)
+    }
+
     @Test fun `household amounts convert to grams`() {
         assertEquals(246.0, index.grams("עגבניות", Quantity.pieces(2))!!, 0.01)
         assertEquals(500.0, index.grams("עגבניות", Quantity(0.5, QuantityUnit.KILOGRAM))!!, 0.01)
