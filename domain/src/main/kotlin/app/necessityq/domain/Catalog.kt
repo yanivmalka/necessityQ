@@ -177,7 +177,7 @@ object Catalog {
         GenericItemDef("וופלים", Category.BREAKFAST_SNACKS, listOf("וופל", "ופלים")),
         GenericItemDef("אגוזים", Category.BREAKFAST_SNACKS, kinds = listOf("אגוזי מלך")),
         GenericItemDef("שקדים", Category.BREAKFAST_SNACKS),
-        GenericItemDef("שוקולד", Category.BREAKFAST_SNACKS),
+        GenericItemDef("שוקולד", Category.BREAKFAST_SNACKS, kinds = listOf("שוקולד מריר", "שוקולד חלב", "שוקולד לבן")),
         GenericItemDef("חטיפי דגנים", Category.BREAKFAST_SNACKS, listOf("חטיף דגנים")),
         // משקאות
         GenericItemDef("מים מינרליים", Category.DRINKS, listOf("מים", "בקבוקי מים")),

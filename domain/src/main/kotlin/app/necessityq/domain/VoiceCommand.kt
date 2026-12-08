@@ -621,6 +621,11 @@ object VoiceCommands {
         "דל", "רגיל", "רגילה", "גדול", "גדולה", "גדולים", "קטן", "קטנה", "קטנים", "שלם", "שלמה", "טחון", "טחונה", "פרוס", "פרוסה",
     ).map(HebrewText::matchKey).toSet()
 
+    /** The first word of each catalogue name of more than one word ("גבינה" of "גבינה לבנה"): never a word that only describes. */
+    private val nameStarts: Set<String> by lazy {
+        Catalog.items.flatMap { it.allNames }.map(HebrewText::matchKey).filter { ' ' in it }.map { it.substringBefore(' ') }.toSet()
+    }
+
     /** The longest run of words read as one product. */
     private const val LONGEST_NAME = 4
 
@@ -637,7 +642,14 @@ object VoiceCommands {
             val key = HebrewText.matchKey(run.joinToString(" "))
             // "קמח לבן", "יין אדום": a word that describes the product before it is not a product of its own there
             if (!first && run.size == 1 && key in describing) return false
-            return Catalog.lookup(key) != null || (run.first().startsWith("ה") && Catalog.lookup(key.drop(1)) != null)
+            if (Catalog.lookup(key) != null || (run.first().startsWith("ה") && Catalog.lookup(key.drop(1)) != null)) return true
+            // a product and, after it, a word that is no product of its own ("שוקולד מריר", "חלב סויה"): the word
+            // tells which, so the two are one name, and the other products said around them are still cut apart
+            if (run.size != 2) return false
+            val last = HebrewText.matchKey(run.last())
+            val head = HebrewText.matchKey(run.first())
+            return (last in describing || (Catalog.lookup(last) == null && last !in nameStarts)) &&
+                (Catalog.lookup(head) != null || (head.startsWith("ה") && Catalog.lookup(head.drop(1)) != null))
         }
         // the cut with the fewest products, so a longer name wins over its words ("שמן זית" over "שמן", "זית")
         val best = arrayOfNulls<List<Int>>(words.size + 1)
