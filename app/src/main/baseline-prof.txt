@@ -1,0 +1,11 @@
+# Baseline Profile of the app's own code (#162).
+#
+# The APK is installed from GitHub Releases, not from Play, so it gets no cloud profiles: without this, every launch
+# after an update runs the app's code interpreted until Android has watched it run for a while. The first frame
+# (MainActivity -> NecessityTheme -> Root -> the opening screen, and the AppViewModel built for it) took over 500ms.
+#
+# AGP merges this with the profiles the Compose and AndroidX libraries ship, R8 rewrites it to the minified names,
+# and androidx.profileinstaller installs it on the phone; Android compiles by it when the phone is idle.
+# The whole app is listed: its code is small next to its libraries, and every screen benefits.
+Lapp/necessityq/**;
+HSPLapp/necessityq/**;->**(**)**

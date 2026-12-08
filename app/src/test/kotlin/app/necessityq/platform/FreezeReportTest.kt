@@ -1,6 +1,7 @@
 package app.necessityq.platform
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -48,5 +49,18 @@ class FreezeReportTest {
     fun aFreezeTheAppWasClosedInIsSaidSo() {
         val text = FreezeReport.text(5000, emptyList(), emptyList(), "0.8.18 (285)", ended = false)
         assertTrue(text, "נסגרה" in text)
+    }
+
+    private val poll = frame("android.os.MessageQueue", "nativePollOnce", 0)
+
+    @Test
+    fun aMainThreadIdleOnMostSamplesIsNotTheAppsFreeze() {
+        // the report of 0.8.25: 8 of 9 samples in nativePollOnce, 1 in the app's code
+        val idle = List(8) { stack(poll) } + listOf(stack(list))
+        assertTrue(FreezeReport.mostlyIdle(idle))
+        assertTrue(FreezeReport.text(593, idle, emptyList(), "0.8.25 (292)", ended = true).contains("פנוי ב-8/9"))
+        val busy = List(2) { stack(poll) } + List(7) { stack(list) }
+        assertFalse(FreezeReport.mostlyIdle(busy))
+        assertFalse(FreezeReport.mostlyIdle(emptyList()))
     }
 }

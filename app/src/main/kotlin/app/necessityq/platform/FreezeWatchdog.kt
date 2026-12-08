@@ -84,7 +84,10 @@ object FreezeWatchdog {
                 }
             }
             override fun onActivityStopped(activity: Activity) { started = maxOf(0, started - 1) }
-            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
+            // a freeze on the first frame is the launch (or a rebuild, e.g. after rotation): named as such in the report
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
+                screen(if (savedInstanceState == null) "פתיחת האפליקציה" else "בנייה מחדש של המסך")
+            }
             override fun onActivityResumed(activity: Activity) = Unit
             override fun onActivityPaused(activity: Activity) = Unit
             override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
@@ -162,6 +165,8 @@ object FreezeWatchdog {
 
     private fun finish(duration: Long, samples: List<Array<StackTraceElement>>, since: Long) {
         val text = text(duration, samples, since, ended = true)
+        // the main thread idle on most samples: not the app's code; kept for "אודות", without a popup or Crashlytics
+        if (FreezeReport.mostlyIdle(samples)) { keep(text, show = false); return }
         keep(text)
         // in Crashlytics: the stack the freeze was spent in, with the report as the message
         val where = synchronized(screens) { screens.lastOrNull()?.first } ?: "?"
@@ -173,7 +178,7 @@ object FreezeWatchdog {
     }
 
     /** Kept with the last ones, and shown now. */
-    private fun keep(text: String) {
+    private fun keep(text: String, show: Boolean = true) {
         runCatching {
             dir?.let { d ->
                 val log = File(d, LOG)
@@ -181,7 +186,7 @@ object FreezeWatchdog {
                 log.writeText((listOf(text) + old).take(KEEP_REPORTS).joinToString(SEPARATOR))
             }
         }
-        _report.value = text
+        if (show) _report.value = text
     }
 
     private fun deleteOngoing() {
