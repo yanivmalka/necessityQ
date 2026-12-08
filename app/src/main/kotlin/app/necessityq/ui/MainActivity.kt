@@ -2,6 +2,11 @@ package app.necessityq.ui
 
 import android.Manifest
 import androidx.activity.compose.BackHandler
+import androidx.activity.OnBackPressedDispatcher
+import androidx.activity.OnBackPressedDispatcherOwner
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
@@ -319,6 +324,14 @@ private fun Root(vm: AppViewModel) {
             val startDest = startTab.dest.takeIf { it in tabs } ?: Dest.LIST
             val pager = rememberPagerState(initialPage = maxOf(0, tabs.indexOf(dest.tab))) { tabs.size }
             val scope = rememberCoroutineScope()
+            // the tabs kept aside get a "back" that nothing presses; the tab on screen gets the activity's
+            val realBack = LocalOnBackPressedDispatcherOwner.current!!
+            val idleBack = remember(realBack) {
+                object : OnBackPressedDispatcherOwner {
+                    override val onBackPressedDispatcher = OnBackPressedDispatcher()
+                    override val lifecycle: androidx.lifecycle.Lifecycle get() = realBack.lifecycle
+                }
+            }
             /** A recipe or other page is open inside the menu tab: swiping there belongs to that page, not to the tabs. */
             var menuInnerPage by remember { mutableStateOf(false) }
 
@@ -327,7 +340,16 @@ private fun Root(vm: AppViewModel) {
                 if (page >= 0 && pager.currentPage != page) {
                     // on the tabs the pager glides to the tab; from another page it is already in place when that page slides away
                     val onTabs = dest in tabs
-                    scope.launch { if (onTabs) pager.animateScrollToPage(page) else pager.scrollToPage(page) }
+                    scope.launch {
+                        if (onTabs) {
+                            // a tab further away: jump next to it and glide the last step, so the tabs between are not built on the way
+                            val from = pager.currentPage
+                            if (kotlin.math.abs(page - from) > 1) pager.scrollToPage(if (page > from) page - 1 else page + 1)
+                            pager.animateScrollToPage(page)
+                        } else {
+                            pager.scrollToPage(page)
+                        }
+                    }
                 }
                 dest = d
                 backTo = from
@@ -491,8 +513,14 @@ private fun Root(vm: AppViewModel) {
                         // opaque, so the page sliding over another hides it
                         Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
                             when (page) {
-                                null -> HorizontalPager(
+                                null -> {
+                                // a tab that was opened stays built while the tabs are shown: coming back to it is instant,
+                                // and its data keeps flowing (before, every switch rebuilt the whole screen, #140).
+                                // A tab not opened yet is not built ahead of time.
+                                val opened = remember { mutableStateListOf<Dest>() }
+                                HorizontalPager(
                                     state = pager,
+                                    beyondViewportPageCount = maxOf(0, tabs.size - 1),
                                     // while the tabs change (a tab turned on or off) the pager may ask for a page the list does not
                                     // have yet (or any more) for one frame: never index it blindly
                                     key = { tabs.getOrNull(it) ?: it },
@@ -504,6 +532,13 @@ private fun Root(vm: AppViewModel) {
                                     modifier = Modifier.fillMaxSize(),
                                 ) { index ->
                                     val tab = tabs.getOrNull(index) ?: return@HorizontalPager
+                                    val shown = index == pager.currentPage || index == pager.targetPage
+                                    if (shown && tab !in opened) SideEffect { if (tab !in opened) opened.add(tab) }
+                                    if (!shown && tab !in opened) return@HorizontalPager
+                                    // "back" belongs to the tab on screen: a tab kept aside (a recipe open in the menu) does not catch it
+                                    CompositionLocalProvider(
+                                        LocalOnBackPressedDispatcherOwner provides (if (index == pager.currentPage) realBack else idleBack),
+                                    ) {
                                     when (tab) {
                                         Dest.LIST -> ListScreen(
                                             vm, household.name, modifier,
@@ -519,6 +554,8 @@ private fun Root(vm: AppViewModel) {
                                             onOpenHousehold = { go(Dest.HOUSEHOLD, from = Dest.HOME) },
                                         )
                                     }
+                                    }
+                                }
                                 }
                                 Dest.MESSAGES -> MessagesScreen(vm, modifier, onOpen = { itemId, name -> openChat = itemId to name })
                                 Dest.HISTORY -> HistoryScreen(vm, modifier)
