@@ -66,6 +66,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -272,8 +274,14 @@ private fun MenuHome(vm: AppViewModel, modifier: Modifier, onOpen: (MenuPage) ->
                 // what the planned meals give against what the family needs (Tzameret values)
                 val index by vm.nutrition.collectAsStateWithLifecycle()
                 LaunchedEffect(planned > 0) { if (planned > 0) vm.loadNutrition() }
-                val week = remember(data, index) {
-                    index?.let { app.necessityq.domain.NutritionGoals.week(data, it, todayDay, horizon, today) }
+                // computed off the main thread (it goes over every ingredient of every planned dish); the last
+                // summary stays on screen until the new one is ready, so an edit to the menu does not make it blink
+                var week by remember { mutableStateOf<app.necessityq.domain.WeekNutrition?>(null) }
+                LaunchedEffect(data, index, todayDay, horizon) {
+                    val idx = index
+                    week = if (idx == null) null else withContext(Dispatchers.Default) {
+                        app.necessityq.domain.NutritionGoals.week(data, idx, todayDay, horizon, today)
+                    }
                 }
                 week?.summary()?.let { text ->
                     Text(
