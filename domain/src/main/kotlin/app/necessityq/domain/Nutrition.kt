@@ -50,6 +50,12 @@ data class NutritionFood(
 class NutritionIndex(val foods: List<NutritionFood>, val updatedAtMillis: Long = 0) {
     private val byCode = foods.associateBy { it.code }
 
+    // Stemming a name runs several regexes: done once per food here (the index is built off the main thread),
+    // never per lookup: a week of dishes calls match() a few hundred times, each over thousands of foods.
+    private val nameWords: List<List<String>> = foods.map { HebrewStem.words(it.name) }
+    private val baseKeys: List<String> = foods.map { HebrewStem.words(it.baseName).joinToString(" ") }
+    private val byBaseKey: Map<String, List<NutritionFood>> = foods.indices.groupBy({ baseKeys[it] }, { foods[it] })
+
     fun food(code: Int): NutritionFood? = byCode[code]
 
     /**
@@ -60,12 +66,13 @@ class NutritionIndex(val foods: List<NutritionFood>, val updatedAtMillis: Long =
         val words = HebrewStem.words(query)
         if (words.isEmpty()) return emptyList()
         val target = words.joinToString(" ")
-        return foods.asSequence()
-            .filter { !compositeOnly || it.isComposite }
-            .mapNotNull { f ->
-                val nameWords = HebrewStem.words(f.name)
+        return foods.indices.asSequence()
+            .filter { !compositeOnly || foods[it].isComposite }
+            .mapNotNull { i ->
+                val f = foods[i]
+                val nameWords = nameWords[i]
                 if (!words.all { w -> nameWords.any { it.startsWith(w) } }) return@mapNotNull null
-                val base = HebrewStem.words(f.baseName).joinToString(" ")
+                val base = baseKeys[i]
                 val rank = when {
                     base == target -> 0
                     base.startsWith(target) -> 1
@@ -87,7 +94,7 @@ class NutritionIndex(val foods: List<NutritionFood>, val updatedAtMillis: Long =
     fun match(itemName: String): NutritionFood? {
         val target = HebrewStem.words(ItemIdentity.fromText(itemName).name).joinToString(" ")
         if (target.isEmpty()) return null
-        return foods.filter { HebrewStem.words(it.baseName).joinToString(" ") == target }
+        return byBaseKey[target].orEmpty()
             .minWithOrNull(
                 compareBy<NutritionFood>(
                     { if (rawHints.any { h -> it.name.contains(h) }) 0 else 1 },
