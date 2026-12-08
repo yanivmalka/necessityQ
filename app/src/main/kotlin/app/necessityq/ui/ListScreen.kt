@@ -249,7 +249,9 @@ fun ListScreen(
     var showBin by remember { mutableStateOf(false) }
     val scan = rememberBarcodeScan(vm) { vm.onScanned(it) }
     // the voice assistant opens over every screen (VoiceHost, in the main screen)
-    val listen: () -> Unit = vm::requestVoice
+    // turned off in the settings: no microphone on the list
+    val voiceOn by vm.voiceAssistantOn.collectAsStateWithLifecycle()
+    val listen: (() -> Unit)? = if (voiceOn) vm::requestVoice else null
     var showStoreDialog by remember { mutableStateOf(false) }
     var addOpen by remember { mutableStateOf(false) }
     val shopping = mode == ListMode.SHOP
@@ -2465,7 +2467,7 @@ private fun QuickAddField(
     onSubmit: () -> Unit,
     onClear: () -> Unit,
     onScan: () -> Unit,
-    onVoice: () -> Unit,
+    onVoice: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     OutlinedTextField(
@@ -2477,7 +2479,7 @@ private fun QuickAddField(
         trailingIcon = {
             if (query.isBlank()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onVoice) {
+                if (onVoice != null) IconButton(onClick = onVoice) {
                     Box(
                         Modifier.size(40.dp).clip(NqShapes.Panel).background(MaterialTheme.colorScheme.primaryContainer),
                         contentAlignment = Alignment.Center,

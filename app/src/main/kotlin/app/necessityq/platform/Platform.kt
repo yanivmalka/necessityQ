@@ -293,6 +293,11 @@ class AppPrefs(context: Context) {
         get() = p.getBoolean("voice_assistant_precise", false)
         set(v) = p.edit().putBoolean("voice_assistant_precise", v).apply()
 
+    /** The voice assistant is on: its microphone on the list and the two-finger tap open it. Off: hidden everywhere. */
+    var voiceAssistantOn: Boolean
+        get() = p.getBoolean("voice_assistant_on", true)
+        set(v) = p.edit().putBoolean("voice_assistant_on", v).apply()
+
     /** A double tap with two fingers, on any screen, opens the voice assistant. */
     var voiceTwoFingers: Boolean
         get() = p.getBoolean("voice_two_fingers", true)

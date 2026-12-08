@@ -272,7 +272,11 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
     private val _voiceRequests = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     /** Asked to open the voice assistant (the list's microphone, two fingers on any screen): the main screen opens it. */
     val voiceRequests: SharedFlow<Unit> = _voiceRequests
-    fun requestVoice() { _voiceRequests.tryEmit(Unit) }
+    fun requestVoice() { if (voiceAssistantOn.value) _voiceRequests.tryEmit(Unit) }
+
+    /** The voice assistant is on at all (a setting); off, nothing opens it. */
+    val voiceAssistantOn = MutableStateFlow(prefs.voiceAssistantOn)
+    fun setVoiceAssistantOn(on: Boolean) { prefs.voiceAssistantOn = on; voiceAssistantOn.value = on }
 
     /** How fast the voice assistant speaks; remembered on the phone. */
     var voiceAssistantSpeed: app.necessityq.domain.AssistantSpeed

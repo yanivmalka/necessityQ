@@ -437,6 +437,7 @@ private fun Root(vm: AppViewModel) {
 
             val display by vm.display.collectAsStateWithLifecycle()
             val twoFingers by vm.voiceTwoFingers.collectAsStateWithLifecycle()
+            val voiceOn by vm.voiceAssistantOn.collectAsStateWithLifecycle()
             CompositionLocalProvider(
                 LocalNavBack provides (if (backTo != null) ({ back() }) else null),
                 LocalUnreadTotal provides unread,
@@ -444,7 +445,7 @@ private fun Root(vm: AppViewModel) {
             ) {
                 Scaffold(
                     // a double tap with two fingers, on any screen, opens the voice assistant
-                    modifier = Modifier.twoFingerDoubleTap(twoFingers, vm::requestVoice),
+                    modifier = Modifier.twoFingerDoubleTap(voiceOn && twoFingers, vm::requestVoice),
                     snackbarHost = { SystemMessagesHost(systemMessages) },
                     // the ad banner, at the top of every screen except while shopping (a focused mode, no stray taps)
                     topBar = { if (!shoppingOnList) AdBanner() },

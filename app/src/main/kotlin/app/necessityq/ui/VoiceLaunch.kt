@@ -19,6 +19,7 @@ import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 /**
  * The voice assistant, over every screen: opened by the list's microphone or by a double tap with two fingers
@@ -37,7 +38,10 @@ fun VoiceHost(vm: AppViewModel) {
             if (granted) open = false else mic.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
-    open?.let { systemDialog -> VoiceAssistantSheet(vm, systemDialog = systemDialog, onClose = { open = null }) }
+    // turned off in the settings while open: it closes
+    val on by vm.voiceAssistantOn.collectAsStateWithLifecycle()
+    LaunchedEffect(on) { if (!on) open = null }
+    if (on) open?.let { systemDialog -> VoiceAssistantSheet(vm, systemDialog = systemDialog, onClose = { open = null }) }
 }
 
 /**

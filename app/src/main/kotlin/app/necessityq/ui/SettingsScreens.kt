@@ -391,11 +391,16 @@ private fun ListSettings(vm: AppViewModel) {
         OptionRow("מוצרי קירור והקפאה בסוף הרשימה", current.chilledLast) { vm.setDisplay(current.copy(chilledLast = it)) }
     }
 
+    val voiceOn by vm.voiceAssistantOn.collectAsStateWithLifecycle()
     val twoFingers by vm.voiceTwoFingers.collectAsStateWithLifecycle()
     val precise by vm.voiceAssistantPreciseState.collectAsStateWithLifecycle()
     SettingsCard("עוזר קולי", "אפשר גם לבקש ממנו להדליק או לכבות הגדרות, למשל \"תכבה את המבצעים\".") {
-        OptionRow("פתיחה בנקישה כפולה בשתי אצבעות, מכל מסך", twoFingers, vm::setVoiceTwoFingers)
-        OptionRow("מצב מדויק: שואל סוג, חברה וכמות לפני הוספה", precise) { vm.voiceAssistantPrecise = it }
+        OptionRow("העוזר הקולי פעיל", voiceOn, vm::setVoiceAssistantOn)
+        // off: the assistant is hidden everywhere, and its own options with it
+        if (voiceOn) {
+            OptionRow("פתיחה בנקישה כפולה בשתי אצבעות, מכל מסך", twoFingers, vm::setVoiceTwoFingers)
+            OptionRow("מצב מדויק: שואל סוג, חברה וכמות לפני הוספה", precise) { vm.voiceAssistantPrecise = it }
+        }
     }
     }
 }
