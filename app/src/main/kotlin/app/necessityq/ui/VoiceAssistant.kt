@@ -4,6 +4,9 @@ import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -224,6 +227,32 @@ private class VoiceMouth(context: Context, private var rate: Float) {
     }
 }
 
+/**
+ * Holds the audio focus for as long as the assistant is open: a music or video app playing in the background pauses
+ * (a passing loss of focus), and plays on when [release] hands the focus back. The phone's speech recognition and
+ * voice may take the focus for a moment meanwhile; it comes back here, so the music stays paused until the end.
+ */
+private class MusicPause(context: Context) {
+    private val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+        .setAudioAttributes(
+            AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build(),
+        )
+        .setOnAudioFocusChangeListener { }
+        .build()
+
+    init {
+        runCatching { audio.requestAudioFocus(request) }
+    }
+
+    fun release() {
+        runCatching { audio.abandonAudioFocusRequest(request) }
+    }
+}
+
 private enum class Phase { LISTENING, THINKING, SPEAKING, PAUSED }
 
 /** One message of the voice conversation: what I said ([mine]) or what the assistant answered, and when (epoch ms). */
@@ -255,6 +284,11 @@ fun VoiceAssistantSheet(vm: AppViewModel, systemDialog: Boolean, onClose: () -> 
     var speed by remember { mutableStateOf(vm.voiceAssistantSpeed) }
     val mouth = remember { VoiceMouth(context, speed.rate) }
     DisposableEffect(Unit) { onDispose { ear.destroy(); mouth.shutdown() } }
+    // music playing in the background pauses while the assistant is open, and goes on when it closes
+    DisposableEffect(Unit) {
+        val hush = MusicPause(context)
+        onDispose { hush.release() }
+    }
     val inApp = !systemDialog && ear.available
 
     val bubbles = current.bubbles
@@ -330,6 +364,12 @@ fun VoiceAssistantSheet(vm: AppViewModel, systemDialog: Boolean, onClose: () -> 
     LaunchedEffect(current, bubbles.size) { vm.saveVoiceChat(current) }
 
     LaunchedEffect(conversation) {
+        // the assistant speaks first: a greeting, then it listens
+        val opening = vm.voiceOpening(current)
+        if (speaks) {
+            phase = Phase.SPEAKING
+            if (!mouth.canSpeak()) mute = true else mouth.say(opening)
+        }
         var lastWord = System.currentTimeMillis()
         while (true) {
             phase = Phase.LISTENING

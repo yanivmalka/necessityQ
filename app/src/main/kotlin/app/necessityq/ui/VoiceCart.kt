@@ -211,28 +211,19 @@ private fun DrawScope.drawOrbits(angle: Float, front: Boolean, glow: Color, alph
                 val fade = alpha * (0.55f + 0.45f * (p.third + 1) / 2) * (1f - t * 0.16f)
                 val center = Offset(p.first, p.second)
                 if (t == 0) {
-                    // a halo, then a bright core
+                    // a faint halo, then a solid core with a clear edge and a bright centre: sharp at any size
                     drawCircle(
                         Brush.radialGradient(
-                            0f to glow.copy(alpha = fade * 0.55f),
+                            0f to glow.copy(alpha = fade * 0.35f),
                             1f to Color.Transparent,
                             center = center,
-                            radius = dot * 2.6f,
+                            radius = dot * 2.2f,
                         ),
-                        radius = dot * 2.6f,
+                        radius = dot * 2.2f,
                         center = center,
                     )
-                    drawCircle(
-                        Brush.radialGradient(
-                            0f to Color.White.copy(alpha = fade),
-                            0.45f to glow.copy(alpha = fade),
-                            1f to glow.copy(alpha = fade * 0.6f),
-                            center = center,
-                            radius = dot,
-                        ),
-                        radius = dot,
-                        center = center,
-                    )
+                    drawCircle(glow.copy(alpha = fade), radius = dot, center = center)
+                    drawCircle(Color.White.copy(alpha = fade * 0.9f), radius = dot * 0.45f, center = center)
                 } else {
                     drawCircle(glow.copy(alpha = fade * 0.5f), radius = dot * 0.7f, center = center)
                 }

@@ -179,6 +179,20 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
     class VoiceSession(val householdId: String, val conversation: app.necessityq.domain.VoiceConversation) {
         val bubbles = androidx.compose.runtime.mutableStateListOf<Bubble>()
         var lastUsedMillis: Long = System.currentTimeMillis()
+        /** The new conversation's greeting, until the assistant says it ([voiceOpening]). */
+        var opening: String? = null
+    }
+
+    /**
+     * What the assistant says first when it opens, before it listens: the new conversation's greeting (already in the
+     * chat), or, back in a conversation, a short "כן? מה להוסיף לרשימה?", added to the chat.
+     */
+    fun voiceOpening(session: VoiceSession): String {
+        session.opening?.let {
+            session.opening = null
+            return it
+        }
+        return app.necessityq.domain.VoiceReplies.GREETING.also { session.bubbles += Bubble(mine = false, text = it) }
     }
 
     private fun voiceChatFile(hid: String) =
@@ -236,6 +250,7 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
         return VoiceSession(hid, conversation).also {
             it.bubbles += before
             it.bubbles += Bubble(mine = false, text = greeting)
+            it.opening = greeting
             voiceSession = it
             saveVoiceChat(it)
         }
