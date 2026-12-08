@@ -342,6 +342,8 @@ private fun Root(vm: AppViewModel) {
             var tabJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
 
             fun go(d: Dest, from: Dest? = null) {
+                // named in a freeze report: noted at the tap, before the screen is built (a freeze there is the build)
+                app.necessityq.platform.FreezeWatchdog.screen(d.name)
                 val page = tabs.indexOf(d)
                 if (page >= 0 && pager.currentPage != page) {
                     // on the tabs the pager glides to the tab; from another page it is already in place when that page slides away
