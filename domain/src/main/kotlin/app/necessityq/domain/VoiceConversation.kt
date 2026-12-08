@@ -25,7 +25,12 @@ data class VoiceState(
     val due: List<VoiceProduct> = emptyList(),
     /** Precise mode: before adding, the model asks the kind or brand and the amount that were not said. */
     val precise: Boolean = false,
+    /** The settings the assistant may turn on or off, and whether each is on now. */
+    val settings: List<VoiceSettingState> = emptyList(),
 )
+
+/** A setting as the model is told about it: its key (for the action), its name, and whether it is on. */
+data class VoiceSettingState(val key: String, val label: String, val on: Boolean)
 
 /**
  * One thing the model asked to do (functions/src/voice.ts). For the list kinds, [item] names the product (for
@@ -36,6 +41,8 @@ data class VoiceAction(val kind: Kind, val item: InterpretedItem, val text: Stri
     enum class Kind {
         ADD, BOUGHT, REMOVE, MISSING, QUANTITY, NOTE, FAVORITE,
         START_SHOPPING, FINISH_SHOPPING, CLEAR_BOUGHT, CLEAR_LIST, OPEN, RECIPE,
+        /** Turn a setting on or off; [text] is its [VoiceSetting.key]. */
+        SETTING_ON, SETTING_OFF,
     }
 }
 
@@ -79,8 +86,8 @@ interface VoiceBrain {
 
 /**
  * What the assistant may do in the app: the app's own operations, so a voice change is the same as a touch one (and
- * reaches the household, the undo and the recycle bin the same way). Nothing here touches the account, the household's
- * members or the settings: those stay by hand.
+ * reaches the household, the undo and the recycle bin the same way). Of the settings, only on / off switches
+ * ([VoiceSettings]); nothing here touches the account, the household's members or permissions: those stay by hand.
  */
 interface VoiceListOps {
     /** The list as it is now. */
@@ -116,6 +123,9 @@ interface VoiceListOps {
     suspend fun removeRecipe(dish: Dish) {}
     /** What is about to run out by the household's own rhythm ("בניית רשימה לשבוע"). */
     fun dueItems(): List<ProposedItem> = emptyList()
+    /** The settings the assistant may change ([VoiceSettings] keys) and whether each is on; one not here can't be changed. */
+    fun settings(): Map<String, Boolean> = emptyMap()
+    suspend fun setSetting(key: String, on: Boolean) {}
     /** What the household buys regularly, most often first, each with the amount it usually buys ("כרגיל"). */
     fun usuals(): List<ProposedItem> = emptyList()
 }
@@ -179,6 +189,7 @@ class VoiceConversation(
         data class Favorite(val itemId: String, val was: Boolean) : Step
         data class Shopping(val was: Boolean) : Step
         data class Recipe(val dish: Dish) : Step
+        data class Setting(val key: String, val was: Boolean) : Step
     }
 
     val canUndo: Boolean get() = undoSteps.isNotEmpty()
@@ -221,6 +232,8 @@ class VoiceConversation(
         brainFailed = false
         // "כמה ביצים?" answered with an amount alone ("שתיים", "12", "שתי חבילות")
         if (asked is Pending.HowMany) howMany(asked.name, sentence)?.let { return it }
+        // "תכבה את המבצעים", "תפעיל מצב מדויק": a setting named clearly is changed at once
+        VoiceSettings.parse(sentence)?.let { (setting, on) -> changeSetting(setting, on)?.let { return VoiceReply(it) } }
         // free talk ("אממ תוסיף חלב, לא רגע, בעצם לחם כי באים אורחים") is the model's to understand: what is asked,
         // what is only thought aloud or said to someone else, and what to leave
         if (model != null && VoiceCommands.isTalk(sentence)) ask(model, sentence)?.let { return apply(it) }
@@ -358,6 +371,16 @@ class VoiceConversation(
         pending = Pending.HowMany(ask)
         val question = if (repeated != null) VoiceReplies.saidTwice(repeated) else VoiceReplies.howMany(ask)
         return VoiceReply("${said.removeSuffix(" ${VoiceReplies.WHAT_ELSE}")} $question")
+    }
+
+    /** Turns [setting] on or off, and says so; null when this app can't change it. */
+    private suspend fun changeSetting(setting: VoiceSetting, on: Boolean, steps: MutableList<Step>? = null): String? {
+        val was = ops.settings()[setting.key] ?: return null
+        if (was == on) return VoiceReplies.settingAlready(setting.label, on)
+        ops.setSetting(setting.key, on)
+        val step = Step.Setting(setting.key, was)
+        if (steps != null) steps += step else undoSteps.addLast(listOf(step))
+        return VoiceReplies.setting(setting.label, on)
     }
 
     /** The amount answering "כמה [name]?", set on its line; null when [sentence] is not an amount of it. */
@@ -633,6 +656,13 @@ class VoiceConversation(
             ops.addRecipe(dish)
             steps += Step.Recipe(dish)
         }
+        // the model's reply says what it did; the phone's words are said only when the model said nothing
+        val settingSaid = mutableListOf<String>()
+        for (kind in listOf(VoiceAction.Kind.SETTING_ON, VoiceAction.Kind.SETTING_OFF)) for (a in of(kind)) {
+            val setting = a.text?.let(VoiceSettings::byKey)
+            val said = setting?.let { changeSetting(it, kind == VoiceAction.Kind.SETTING_ON, steps) }
+            if (said == null) extra += VoiceReplies.NO_SUCH_SETTING else settingSaid += said
+        }
         if (of(VoiceAction.Kind.START_SHOPPING).isNotEmpty() && !ops.shopping()) {
             ops.setShopping(true)
             steps += Step.Shopping(was = false)
@@ -645,6 +675,7 @@ class VoiceConversation(
             when {
                 addedNames.isNotEmpty() -> VoiceReplies.added(addedNames)
                 open != null -> VoiceReplies.opening(open)
+                settingSaid.isNotEmpty() -> settingSaid.joinToString(" ")
                 else -> VoiceReplies.DONE
             }
         }
@@ -667,6 +698,7 @@ class VoiceConversation(
             is Step.Favorite -> if (!step.was) ops.setFavorite(step.itemId, false)
             is Step.Shopping -> ops.setShopping(step.was)
             is Step.Recipe -> ops.removeRecipe(step.dish)
+            is Step.Setting -> ops.setSetting(step.key, step.was)
         }
         previous = null
         return VoiceReply(VoiceReplies.UNDONE)
@@ -682,6 +714,7 @@ class VoiceConversation(
         usual = ops.usuals().take(MAX_USUALS_FOR_MODEL).map { VoiceProduct(it.identity.displayName, it.quantity?.format()) },
         due = ops.dueItems().take(MAX_USUALS_FOR_MODEL).map { VoiceProduct(it.identity.displayName, it.quantity?.format()) },
         precise = precise(),
+        settings = ops.settings().mapNotNull { (key, on) -> VoiceSettings.byKey(key)?.let { VoiceSettingState(key, it.label, on) } },
     )
 
     private companion object {
@@ -760,6 +793,10 @@ object VoiceReplies {
     }
 
     fun opening(screen: VoiceScreen) = "עוברים ל${screen.spoken}."
+    fun setting(label: String, on: Boolean) = if (on) "הפעלתי: $label." else "כיביתי: $label. אפשר להגיד תבטל."
+    fun settingAlready(label: String, on: Boolean) = if (on) "$label כבר מופעל." else "$label כבר כבוי."
+    const val NO_SUCH_SETTING = "את ההגדרה הזו אי אפשר לשנות בקול. אפשר לשנות אותה בהגדרות."
+
     /** The same product said twice in one sentence: written once, and how many asked. */
     fun saidTwice(name: String) = "שמעתי $name פעמיים ורשמתי פעם אחת. כמה $name צריך?"
     /** Precise mode, without the model: the amount that was not said. */

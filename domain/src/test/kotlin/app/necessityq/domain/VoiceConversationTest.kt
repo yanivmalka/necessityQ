@@ -62,6 +62,9 @@ class VoiceConversationTest {
         override fun dueItems() = due
         var usual = listOf<ProposedItem>()
         override fun usuals() = usual
+        val switches = mutableMapOf(VoiceSettings.keyOf(Feature.PROMOS) to true, VoiceSettings.PRECISE to false)
+        override fun settings() = switches.toMap()
+        override suspend fun setSetting(key: String, on: Boolean) { switches[key] = on }
 
         fun status(name: String) = lines.single { it.displayName == name }.status
         fun open() = lines.filter { it.status == LineStatus.NEEDED }.map { it.displayName }
@@ -135,6 +138,44 @@ class VoiceConversationTest {
         assertEquals(2.0, list.lines.single().quantity?.amount ?: 0.0, 0.0)
         // what is said with its amount is not asked about
         assertEquals("הוספתי לחם. מה עוד?", talk.respond("תוסיף 2 לחם").text)
+    }
+
+    @Test
+    fun `a setting is turned off and on by voice, and undo puts it back`() = runBlocking {
+        val list = FakeList()
+        val talk = VoiceConversation("h", list, brain = null)
+        val promos = VoiceSettings.keyOf(Feature.PROMOS)
+        assertEquals("כיביתי: מבצעים. אפשר להגיד תבטל.", talk.respond("תכבה את המבצעים").text)
+        assertEquals(false, list.switches[promos])
+        talk.respond("תבטל")
+        assertEquals(true, list.switches[promos])
+        assertEquals("הפעלתי: מצב מדויק.", talk.respond("תפעיל מצב מדויק").text)
+        assertEquals("מצב מדויק כבר מופעל.", talk.respond("תפעיל את המצב המדויק").text)
+        assertTrue(list.open().isEmpty())
+    }
+
+    @Test
+    fun `the model turns a setting off by its key, and is told the settings`() = runBlocking {
+        val list = FakeList()
+        val promos = VoiceSettings.keyOf(Feature.PROMOS)
+        val brain = FakeBrain(mapOf("אני לא רוצה לראות מבצעים" to VoiceTurn(
+            listOf(VoiceAction(VoiceAction.Kind.SETTING_OFF, item(""), promos), VoiceAction(VoiceAction.Kind.SETTING_ON, item(""), "NOPE")),
+            "", end = false,
+        )))
+        val talk = VoiceConversation("h", list, brain)
+        val said = talk.respond("אני לא רוצה לראות מבצעים").text
+        assertEquals("כיביתי: מבצעים. אפשר להגיד תבטל. ${VoiceReplies.NO_SUCH_SETTING}", said)
+        assertEquals(false, list.switches[promos])
+        assertTrue(brain.lastState!!.settings.any { it.key == promos && it.label == "מבצעים" })
+    }
+
+    @Test
+    fun `settings are found by their names, and a product is not a setting`() {
+        assertEquals(VoiceSettings.keyOf(Feature.MENU_TAB), VoiceSettings.parse("תכבה את לשונית התפריט")?.first?.key)
+        assertEquals(VoiceSettings.keyOf(Feature.PRICES), VoiceSettings.parse("תסתיר את המחירים")?.first?.key)
+        assertEquals(true, VoiceSettings.parse("תדליק תצוגה בהירה")?.second)
+        assertEquals(null, VoiceSettings.parse("תחזיר את החלב"))
+        assertEquals(null, VoiceSettings.parse("תוסיף מבצעים"))
     }
 
     @Test

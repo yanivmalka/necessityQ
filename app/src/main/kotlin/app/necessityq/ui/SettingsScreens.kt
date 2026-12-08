@@ -390,6 +390,13 @@ private fun ListSettings(vm: AppViewModel) {
     SettingsCard("סדר הרשימה") {
         OptionRow("מוצרי קירור והקפאה בסוף הרשימה", current.chilledLast) { vm.setDisplay(current.copy(chilledLast = it)) }
     }
+
+    val twoFingers by vm.voiceTwoFingers.collectAsStateWithLifecycle()
+    val precise by vm.voiceAssistantPreciseState.collectAsStateWithLifecycle()
+    SettingsCard("עוזר קולי", "אפשר גם לבקש ממנו להדליק או לכבות הגדרות, למשל \"תכבה את המבצעים\".") {
+        OptionRow("פתיחה בנקישה כפולה בשתי אצבעות, מכל מסך", twoFingers, vm::setVoiceTwoFingers)
+        OptionRow("מצב מדויק: שואל סוג, חברה וכמות לפני הוספה", precise) { vm.voiceAssistantPrecise = it }
+    }
     }
 }
 

@@ -141,6 +141,21 @@ describe("voice assistant: the usual, the regulars and the sections", () => {
     expect(voiceUserMessage(off)).not.toContain("PRECISE MODE");
   });
 
+  it("settings are passed with their state, and a setting action keeps its key", () => {
+    const r = validateVoiceRequest({
+      householdId: "h1", sentence: "תכבה מבצעים",
+      settings: [{ key: "FEATURE_PROMOS", label: "מבצעים", on: true }, { key: "bad key", label: "x" }, { key: "PRECISE", label: "" }],
+    });
+    if (typeof r === "string") throw new Error(r);
+    expect(r.settings).toEqual([{ key: "FEATURE_PROMOS", label: "מבצעים", on: true }]);
+    expect(voiceUserMessage(r)).toContain("- FEATURE_PROMOS: מבצעים (on)");
+    const a = parseVoiceAnswer(JSON.stringify({
+      ignored: false, reply: "כיביתי את המבצעים.", end: false,
+      actions: [{ kind: "setting_off", name: "", text: "FEATURE_PROMOS" }, { kind: "setting_on", name: "", text: "not a key" }],
+    }));
+    expect(a?.actions).toEqual([{ kind: "setting_off", item: { name: "", variant: null, amount: null, unit: null, category: "OTHER" }, text: "FEATURE_PROMOS" }]);
+  });
+
   it("an old app that sends none of them is told nothing is known", () => {
     const r = validateVoiceRequest({ householdId: "h1", sentence: "תוסיף את הקבועים" });
     if (typeof r === "string") throw new Error(r);

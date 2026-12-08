@@ -34,6 +34,7 @@ class FirebaseVoiceBrain(private val functions: FirebaseFunctions) : VoiceBrain 
             put("sentence", sentence)
             put("shopping", state.shopping)
             put("precise", state.precise)
+            put("settings", state.settings.map { mapOf("key" to it.key, "label" to it.label, "on" to it.on) })
             put("recipes", state.recipes)
             put("list", state.list.map { l ->
                 buildMap<String, Any> {
@@ -88,6 +89,8 @@ class FirebaseVoiceBrain(private val functions: FirebaseFunctions) : VoiceBrain 
                 "clear_list" -> VoiceAction.Kind.CLEAR_LIST
                 "open" -> VoiceAction.Kind.OPEN
                 "recipe" -> VoiceAction.Kind.RECIPE
+                "setting_on" -> VoiceAction.Kind.SETTING_ON
+                "setting_off" -> VoiceAction.Kind.SETTING_OFF
                 else -> return@mapNotNull null
             }
             val item = a["item"] as? Map<*, *> ?: return@mapNotNull null
