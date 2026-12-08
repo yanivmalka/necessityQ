@@ -84,7 +84,10 @@ object FreezeWatchdog {
                 }
             }
             override fun onActivityStopped(activity: Activity) { started = maxOf(0, started - 1) }
-            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
+            // a freeze on the first frame is the launch (or a rebuild, e.g. after rotation): named as such in the report
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
+                screen(if (savedInstanceState == null) "פתיחת האפליקציה" else "בנייה מחדש של המסך")
+            }
             override fun onActivityResumed(activity: Activity) = Unit
             override fun onActivityPaused(activity: Activity) = Unit
             override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
