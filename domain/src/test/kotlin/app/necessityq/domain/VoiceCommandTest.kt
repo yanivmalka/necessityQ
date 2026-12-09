@@ -228,6 +228,26 @@ class VoiceCommandTest {
     }
 
     @Test
+    fun `the pace said in other words, not a product to remove`() {
+        for (s in listOf("תוריד קצב", "להוריד קצב", "תוריד את הקצב", "תאט את הקצב", "קצב איטי יותר", "אתה מדבר מהר מדי", "תוריד מהירות", "פחות מהר בדיבור"))
+            assertEquals(s, VoiceCommand.Voice(VoiceChange.SLOWER), VoiceCommands.parse(s))
+        for (s in listOf("תעלה קצב", "להעלות את הקצב", "תגביר את המהירות", "את מדברת לאט מדי", "תאיץ את הקצב"))
+            assertEquals(s, VoiceCommand.Voice(VoiceChange.FASTER), VoiceCommands.parse(s))
+        // no word about speaking: a product, and the list read
+        assertTrue(VoiceCommands.parse("תביא מהר חלב") is VoiceCommand.Add)
+        assertEquals(VoiceCommand.ReadList, VoiceCommands.parse("תקריא את הרשימה"))
+    }
+
+    @Test
+    fun `a product made of the produce named after it is one product`() {
+        for (one in listOf("קמח תפוחי אדמה", "מיץ תפוזים", "ריבת תותים", "חמאת בוטנים", "קמח שקדים"))
+            assertEquals(one, VoiceCommand.Add(listOf(one)), VoiceCommands.parse("תוסיף $one"))
+        assertEquals(VoiceCommand.Add(listOf("קמח תפוחי אדמה", "ביצים")), VoiceCommands.parse("קמח תפוחי אדמה ביצים"))
+        // a list of baking products is still cut apart
+        assertEquals(VoiceCommand.Add(listOf("קמח", "סוכר", "ביצים")), VoiceCommands.parse("תוסיף קמח סוכר ביצים"))
+    }
+
+    @Test
     fun `also between products parts them`() {
         assertEquals(
             VoiceCommand.Add(listOf("חלב", "שני לחמים", "ביצים", "עגבניות")),

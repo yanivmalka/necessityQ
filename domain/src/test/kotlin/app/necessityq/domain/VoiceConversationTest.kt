@@ -170,6 +170,16 @@ class VoiceConversationTest {
     }
 
     @Test
+    fun `the model changes the pace in words the phone does not know`() = runBlocking {
+        val brain = FakeBrain(mapOf("אפשר קצת פחות בלחץ כשאתה עונה" to VoiceTurn(
+            listOf(VoiceAction(VoiceAction.Kind.VOICE, item(""), "SLOWER")), "בטח, אאט.", end = false,
+        )))
+        val reply = VoiceConversation("h", FakeList(), brain).respond("אפשר קצת פחות בלחץ כשאתה עונה")
+        assertEquals(VoiceChange.SLOWER, reply.voice)
+        assertEquals(VoiceReplies.voice(VoiceChange.SLOWER), reply.text)
+    }
+
+    @Test
     fun `settings are found by their names, and a product is not a setting`() {
         assertEquals(VoiceSettings.keyOf(Feature.MENU_TAB), VoiceSettings.parse("תכבה את לשונית התפריט")?.first?.key)
         assertEquals(VoiceSettings.keyOf(Feature.PRICES), VoiceSettings.parse("תסתיר את המחירים")?.first?.key)

@@ -306,6 +306,9 @@ object VoiceCommands {
         // "תודה, זהו" / "בבקשה מה ברשימה": the same without the polite words
         whole[HebrewText.matchKey(tokens.filterNot { HebrewText.matchKey(it.trimEnd(',')) in polite }.joinToString(" ").replace(",", " "))]?.let { return it }
 
+        // "תוריד קצב", "תעלה את המהירות", "אתה מדבר מהר מדי": the pace, said in words the whole sentences don't have
+        paceOf(tokens)?.let { return VoiceCommand.Voice(it) }
+
         val first = HebrewText.matchKey(tokens.first())
         // "תפתח את המחירים", "לך להגדרות"
         if (first in openVerbs) screenIn(tokens.drop(1))?.let { return VoiceCommand.Open(it) }
@@ -403,6 +406,44 @@ object VoiceCommands {
             Kind.BOUGHT -> VoiceCommand.Bought(parts)
             Kind.REMOVE -> VoiceCommand.Remove(parts)
             Kind.MISSING -> VoiceCommand.Missing(parts)
+        }
+    }
+
+    /** Words that say the talk is about the assistant's speaking ("קצב", "מהירות", "מדבר"), not a product. */
+    private val paceWords: Set<String> = listOf(
+        "קצב", "הקצב", "בקצב", "מהירות", "המהירות", "במהירות", "דיבור", "הדיבור", "בדיבור", "הדיבור", "לדבר", "תדבר", "תדברי",
+        "מדבר", "מדברת", "תקריא", "תקריאי", "להקריא", "מקריא", "מקריאה",
+    ).map(HebrewText::matchKey).toSet()
+    private val slowWords: Set<String> = listOf("לאט", "איטי", "איטית", "יותר לאט", "בנחת").map(HebrewText::matchKey).toSet()
+    private val fastWords: Set<String> = listOf("מהר", "מהיר", "מהירה", "יותר מהר").map(HebrewText::matchKey).toSet()
+    private val LESS = HebrewText.matchKey("פחות")
+    private val tooWords: Set<String> = listOf("מדי", "מידי", "מדיי", "מידיי").map(HebrewText::matchKey).toSet()
+    private val downWords: Set<String> = listOf(
+        "תוריד", "תורידי", "להוריד", "הורד", "הורידי", "תנמיך", "תנמיכי", "להנמיך", "תקטין", "תקטיני", "להקטין", "תאט", "תאטי",
+        "להאט", "תפחית", "תפחיתי", "להפחית", "פחות", "תרגיע", "תרגיעי", "להרגיע", "תרגע", "תירגע", "תירגעי",
+    ).map(HebrewText::matchKey).toSet()
+    private val upWords: Set<String> = listOf(
+        "תעלה", "תעלי", "להעלות", "תגביר", "תגבירי", "להגביר", "תגדיל", "תגדילי", "להגדיל", "תאיץ", "תאיצי", "להאיץ",
+        "תזרז", "תזרזי", "לזרז", "תמהר", "תמהרי", "למהר",
+    ).map(HebrewText::matchKey).toSet()
+
+    /**
+     * A change of the assistant's pace said in other words than the whole sentences ("תוריד קצב", "להעלות את
+     * המהירות", "אתה מדבר מהר מדי"): a word about speaking, and which way. Null when the sentence names no speaking
+     * ("תביא מהר חלב" is milk) or no direction.
+     */
+    private fun paceOf(tokens: List<String>): VoiceChange? {
+        val keys = tokens.map { HebrewText.matchKey(it.trim(',', '.', '!', '?')) }.filter { it.isNotEmpty() }
+        // "תקריא את הרשימה לאט" asks for the list
+        if (keys.size > 7 || keys.none { it in paceWords } || keys.any { "רשימ" in it }) return null
+        // "מהר מדי" and "פחות מהר" ask for the other way
+        val too = keys.any { it in tooWords } != keys.any { it == LESS }
+        return when {
+            keys.any { it in slowWords } -> if (too) VoiceChange.FASTER else VoiceChange.SLOWER
+            keys.any { it in fastWords } -> if (too) VoiceChange.SLOWER else VoiceChange.FASTER
+            keys.any { it in downWords } -> VoiceChange.SLOWER
+            keys.any { it in upWords } -> VoiceChange.FASTER
+            else -> null
         }
     }
 
@@ -626,6 +667,18 @@ object VoiceCommands {
         Catalog.items.flatMap { it.allNames }.map(HebrewText::matchKey).filter { ' ' in it }.map { it.substringBefore(' ') }.toSet()
     }
 
+    /**
+     * Products named by what they are made of ("קמח" of "קמח תפוחי אדמה", "מיץ" of "מיץ תפוזים"): followed by a
+     * fruit, a vegetable or one of [sources], the two are one product, not two.
+     */
+    private val madeOf: Set<String> = listOf(
+        "קמח", "מיץ", "רסק", "ריבה", "ריבת", "חמאת", "ממרח", "תמצית", "אבקת", "סירופ", "נקטר", "מחית", "פירה", "שמן",
+        "עוגת", "גלידת", "רוטב", "מרק", "פתיתי", "צ'יפס",
+    ).map(HebrewText::matchKey).toSet()
+
+    /** What, besides fruit and vegetables, a product is often made of ("קמח שקדים", "חמאת בוטנים"). */
+    private val sources: Set<String> = setOf("שקדים", "בוטנים", "תירס", "קוקוס", "אגוזים", "אגוזי מלך", "שומשום")
+
     /** The longest run of words read as one product. */
     private const val LONGEST_NAME = 4
 
@@ -643,6 +696,10 @@ object VoiceCommands {
             // "קמח לבן", "יין אדום": a word that describes the product before it is not a product of its own there
             if (!first && run.size == 1 && key in describing) return false
             if (Catalog.lookup(key) != null || (run.first().startsWith("ה") && Catalog.lookup(key.drop(1)) != null)) return true
+            // "קמח תפוחי אדמה", "מיץ תפוזים", "ריבת תותים": a product made of the produce named after it is one name
+            if (run.size >= 2 && HebrewText.matchKey(run.first()).let { it in madeOf || it.removePrefix("ה") in madeOf } &&
+                Catalog.lookup(HebrewText.matchKey(run.drop(1).joinToString(" "))).let { it != null && (it.category == Category.PRODUCE || it.name in sources) }
+            ) return true
             // a product and, after it, a word that is no product of its own ("שוקולד מריר", "חלב סויה"): the word
             // tells which, so the two are one name, and the other products said around them are still cut apart
             if (run.size != 2) return false
