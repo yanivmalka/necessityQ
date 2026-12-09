@@ -94,6 +94,7 @@ class FirebaseVoiceBrain(private val functions: FirebaseFunctions) : VoiceBrain 
                 "setting_on" -> VoiceAction.Kind.SETTING_ON
                 "setting_off" -> VoiceAction.Kind.SETTING_OFF
                 "voice" -> VoiceAction.Kind.VOICE
+                "price" -> VoiceAction.Kind.PRICE
                 else -> return@mapNotNull null
             }
             val item = a["item"] as? Map<*, *> ?: return@mapNotNull null
@@ -103,7 +104,7 @@ class FirebaseVoiceBrain(private val functions: FirebaseFunctions) : VoiceBrain 
             val itemKind = kind in setOf(
                 VoiceAction.Kind.ADD, VoiceAction.Kind.BOUGHT, VoiceAction.Kind.REMOVE, VoiceAction.Kind.MISSING,
                 VoiceAction.Kind.QUANTITY, VoiceAction.Kind.NOTE, VoiceAction.Kind.FAVORITE,
-                VoiceAction.Kind.UNFAVORITE, VoiceAction.Kind.REOPEN,
+                VoiceAction.Kind.UNFAVORITE, VoiceAction.Kind.REOPEN, VoiceAction.Kind.PRICE,
             )
             if (itemKind && name.isEmpty()) return@mapNotNull null
             VoiceAction(

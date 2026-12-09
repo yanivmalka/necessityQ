@@ -52,6 +52,8 @@ data class VoiceAction(val kind: Kind, val item: InterpretedItem, val text: Stri
         START_SHOPPING, FINISH_SHOPPING, CLEAR_BOUGHT, CLEAR_LIST, OPEN, RECIPE,
         /** Turn a setting on or off; [text] is its [VoiceSetting.key]. */
         SETTING_ON, SETTING_OFF,
+        /** "כמה עולה [item]?": the phone answers from the branches' price files ([VoicePrices]); the model never says a price. */
+        PRICE,
         /** How the assistant answers from now on; [text] is a [VoiceChange] name ("תוריד קצב" → SLOWER). */
         VOICE,
     }
@@ -139,6 +141,15 @@ interface VoiceListOps {
     suspend fun setSetting(key: String, on: Boolean) {}
     /** What the household buys regularly, most often first, each with the amount it usually buys ("כרגיל"). */
     fun usuals(): List<ProposedItem> = emptyList()
+    /**
+     * Prices for "כמה עולה חלב?": the household's main branch first, then the other branches it follows, each with its
+     * products as loaded; empty when no branch is chosen or none is loaded.
+     */
+    suspend fun priceBranches(): List<VoicePriceBranch> = emptyList()
+    /** The barcode of the product the household chose for an item, by the item's id; null when none is chosen. */
+    fun preferredProduct(itemId: String): String? = null
+    /** Per what weight prices by weight are said: per kilo or per 100 g, as the household shows them. */
+    fun weightPriceUnit(): WeightPriceUnit = WeightPriceUnit.KILO
 }
 
 /**
@@ -219,6 +230,9 @@ class VoiceConversation(
     val canUndo: Boolean get() = undoSteps.isNotEmpty()
     val exchanges: List<VoiceExchange> get() = history.toList()
 
+    /** The product whose price was asked last, for "וכמה זה עולה בשופרסל?". */
+    private var lastPriced: String? = null
+
     /** Turns in a row, before this one, that added products (a run of "חלב", "לחם", "ביצים"). */
     private var addStreak = 0
     private var addedNow = false
@@ -265,6 +279,9 @@ class VoiceConversation(
             pending = asked
             return VoiceReply(it)
         }
+        // "כמה עולה חלב?", "מה המחיר של 2 ליטר חלב 3%?", "איפה הכי זול קוטג'?": the exact prices of the price files,
+        // answered on the phone; the model is never asked to say a price
+        priceQuestion(sentence)?.let { return VoiceReply(it) }
         // free talk ("אממ תוסיף חלב, לא רגע, בעצם לחם כי באים אורחים") is the model's to understand: what is asked,
         // what is only thought aloud or said to someone else, and what to leave. A long sentence that is only a
         // long command ("אני צריך חלב ושני לחמים וגם ביצים ועגבניות") is done on the phone, at once.
@@ -340,6 +357,28 @@ class VoiceConversation(
             is VoiceCommand.AddRecipe -> VoiceReply(VoiceReplies.noRecipe(command.name))
             else -> VoiceReply(if (model == null || command != null) VoiceReplies.NOT_UNDERSTOOD else VoiceReplies.notAvailable(brainProblem))
         }
+    }
+
+    /** The product talked about just before, for "כמה זה עולה?". */
+    private fun lastProduct(): String? = lastPriced ?: (previous as? VoiceCommand.Add)?.entries?.lastOrNull()
+
+    /** The answer to a price question in [sentence]; null when it asks no price. */
+    private suspend fun priceQuestion(sentence: String): String? {
+        val said = VoiceCommands.lastSaid(sentence)
+        VoicePrices.question(said, lastProduct()) ?: return null
+        val branches = ops.priceBranches()
+        val q = VoicePrices.question(said, lastProduct(), branches.map { it.title }) ?: return null
+        return price(q, branches)
+    }
+
+    /** The spoken prices of [q] ([VoicePrices.answer]), remembered for "וכמה זה עולה ב...". */
+    private suspend fun price(q: VoicePrices.Question, branches: List<VoicePriceBranch>? = null): String {
+        lastPriced = q.displayName
+        val itemId = lineFor(q.displayName)?.itemId ?: ItemIdentity(q.name, q.variant, Category.OTHER).id
+        return VoicePrices.answer(
+            q, branches ?: ops.priceBranches(), ops.preferredProduct(itemId), ops.weightPriceUnit(),
+            nowLocal = now().format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss")),
+        )
     }
 
     /** The model's answer to [sentence], or null (with [brainFailed] and [brainProblem] set) when it gave none. */
@@ -809,6 +848,11 @@ class VoiceConversation(
             val said = setting?.let { changeSetting(it, kind == VoiceAction.Kind.SETTING_ON, steps) }
             if (said == null) extra += VoiceReplies.NO_SUCH_SETTING else settingSaid += said
         }
+        // prices are the phone's to say, from the price files, never the model's
+        val prices = of(VoiceAction.Kind.PRICE).filter { it.item.name.isNotBlank() }.take(MAX_PRICES_PER_TURN).map { a ->
+            val q = units[a.item.unit]?.let { u -> a.item.amount?.takeIf { it > 0 }?.let { Quantity(it, u) } }
+            price(VoicePrices.Question(a.item.name, a.item.variant, q, where = a.text == "WHERE"))
+        }
         if (of(VoiceAction.Kind.START_SHOPPING).isNotEmpty() && !ops.shopping()) {
             ops.setShopping(true)
             steps += Step.Shopping(was = false)
@@ -825,10 +869,12 @@ class VoiceConversation(
                 addedNames.isNotEmpty() -> VoiceReplies.added(addedNames)
                 open != null -> VoiceReplies.opening(open)
                 settingSaid.isNotEmpty() -> settingSaid.joinToString(" ")
+                prices.isNotEmpty() -> ""
                 else -> VoiceReplies.DONE
             }
         }
-        val text = (listOf(said) + extra + listOfNotNull(notFound.takeIf { it.isNotEmpty() }?.let(VoiceReplies::notFound))).joinToString(" ")
+        val text = (listOf(said) + prices + extra + listOfNotNull(notFound.takeIf { it.isNotEmpty() }?.let(VoiceReplies::notFound)))
+            .filter { it.isNotBlank() }.joinToString(" ")
         return VoiceReply(text, end = turn.end || open != null, open = open, voice = voice)
     }
 
@@ -878,6 +924,8 @@ class VoiceConversation(
         private const val MAX_LINES_FOR_MODEL = 80
         private const val MAX_RECIPES_FOR_MODEL = 40
         private const val MAX_USUALS_FOR_MODEL = 40
+        /** Prices said in one answer: more is not something to listen to. */
+        private const val MAX_PRICES_PER_TURN = 3
         /** After a question, the verb alone is a yes ("להוסיף?" → "תוסיף"). */
         private val bareYes = listOf("תוסיף", "תוסיפי", "הוסף", "הוסיפי", "תכניס", "תכניסי", "תרשום", "תרשמי", "תמחק", "תמחקי", "תנקה", "תנקי", "תסיים", "תסיימי", "סיים")
             .map(HebrewText::matchKey).toSet()
@@ -923,7 +971,7 @@ object VoiceReplies {
     const val HELP = "אפשר להגיד למשל: תוסיף חלב ושני לחמים, קניתי עגבניות, תמחק בננות, נגמר החלב, " +
         "תשנה את החלב ל-2, תוסיף ביצים כרגיל, יש ביצים ברשימה, מה ברשימה, מה נשאר בירקות, מה צריך לשקשוקה, תוסיף את המתכון של עוגה, " +
         "תוסיף את הקבועים, כמה נשאר, יוצאים לקנות, סיימתי לקנות, לא קניתי את החלב, תבטל את הלחם, תוסיף הערה לחלב רק של תנובה, " +
-        "תוריד את הקוטג' מהמועדפים, תפתח את המחירים, תכבה את המבצעים, מה זה מצב מדויק, אילו הגדרות יש, תסתיר את השיחה, " +
+        "תוריד את הקוטג' מהמועדפים, כמה עולה חלב 3%, איפה הכי זול קוטג', תפתח את המחירים, תכבה את המבצעים, מה זה מצב מדויק, אילו הגדרות יש, תסתיר את השיחה, " +
         "תדבר לאט יותר, או תבטל. כדי לסיים, להגיד זהו."
     const val SHOPPING = "עברתי למצב קנייה. בהצלחה!"
     const val ALREADY_SHOPPING = "כבר במצב קנייה."
