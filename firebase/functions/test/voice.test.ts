@@ -89,6 +89,30 @@ describe("voice assistant: answers", () => {
     expect(a?.actions.map((x) => `${x.kind}:${x.text ?? ""}`)).toEqual(["voice:SLOWER"]);
   });
 
+  it("reads a price question for the app to answer: the product, its brand, the amount, and 'where' (no reply needed)", () => {
+    const base = { name: "", variant: "", amount: 0, unit: "none", category: "OTHER", text: "" };
+    const a = parseVoiceAnswer(JSON.stringify({
+      reply: "",
+      end: false,
+      actions: [
+        { ...base, kind: "price", name: "חלב", variant: "3% תנובה", amount: 2, unit: "liter", category: "DAIRY" },
+        { ...base, kind: "price", name: "ביצים", text: "WHERE" },
+        { ...base, kind: "price", name: "" },
+        { ...base, kind: "price", name: "קוטג'", amount: 3 },
+        { ...base, kind: "price", name: "לחם" },
+      ],
+    }));
+    expect(a?.actions.map((x) => `${x.kind}:${x.item.name}:${x.item.variant ?? ""}:${x.item.amount ?? ""}:${x.item.unit ?? ""}:${x.text ?? ""}`)).toEqual([
+      "price:חלב:3% תנובה:2:liter:", "price:ביצים::::WHERE", "price:קוטג'::::",
+    ]);
+  });
+
+  it("the model is told never to say a price itself", async () => {
+    const { VOICE_SYSTEM_PROMPT } = await import("../src/voice");
+    expect(VOICE_SYSTEM_PROMPT).toContain("never say a price");
+    expect(VOICE_SYSTEM_PROMPT).not.toContain("prices of a specific store");
+  });
+
   it("nothing usable is null", () => {
     expect(parseVoiceAnswer(undefined)).toBeNull();
     expect(parseVoiceAnswer("not json")).toBeNull();

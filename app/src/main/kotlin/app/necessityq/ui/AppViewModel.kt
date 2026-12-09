@@ -466,6 +466,27 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
                 s.VOICE_CHAT -> setVoiceAssistantChat(on)
             }
         }
+
+        // "כמה עולה חלב?": the main branch first, then the other followed branches whose prices are loaded
+        override suspend fun priceBranches(): List<app.necessityq.domain.VoicePriceBranch> {
+            val loaded = branchPrices.value
+            val byId = this@AppViewModel.priceBranches.value.associateBy { it.id }
+            val ids = (listOfNotNull(primaryBranchId.value) + selectedPriceBranches.value).distinct()
+            // a followed branch not loaded yet is loaded now, for the next question
+            ids.filter { loaded.at(it) == null }.forEach { loadPrices(it) }
+            val promos = branchPromotions.value
+            return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                ids.mapNotNull { id ->
+                    val prices = loaded.at(id) ?: return@mapNotNull null
+                    val title = byId[id]?.let { b -> if (b.name.startsWith(b.chainName)) b.name else "${b.chainName} ${b.name}" } ?: id
+                    app.necessityq.domain.VoicePriceBranch(title.trim(), indexFor(prices), promos[id])
+                }
+            }
+        }
+
+        override fun preferredProduct(itemId: String): String? = preferredProducts.value[itemId]
+
+        override fun weightPriceUnit(): app.necessityq.domain.WeightPriceUnit = display.value.weightUnit
     }
 
     private val _voiceScreen = MutableSharedFlow<app.necessityq.domain.VoiceScreen>(extraBufferCapacity = 1)
