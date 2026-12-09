@@ -79,6 +79,16 @@ describe("voice assistant: answers", () => {
     ]);
   });
 
+  it("reads a change of the voice, and drops an unknown one", () => {
+    const base = { name: "", variant: "", amount: 0, unit: "none", category: "OTHER", text: "" };
+    const a = parseVoiceAnswer(JSON.stringify({
+      reply: "",
+      end: false,
+      actions: [{ ...base, kind: "voice", text: "SLOWER" }, { ...base, kind: "voice", text: "LOUDER" }],
+    }));
+    expect(a?.actions.map((x) => `${x.kind}:${x.text ?? ""}`)).toEqual(["voice:SLOWER"]);
+  });
+
   it("nothing usable is null", () => {
     expect(parseVoiceAnswer(undefined)).toBeNull();
     expect(parseVoiceAnswer("not json")).toBeNull();

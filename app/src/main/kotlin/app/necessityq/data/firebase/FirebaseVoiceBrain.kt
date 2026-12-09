@@ -93,6 +93,7 @@ class FirebaseVoiceBrain(private val functions: FirebaseFunctions) : VoiceBrain 
                 "recipe" -> VoiceAction.Kind.RECIPE
                 "setting_on" -> VoiceAction.Kind.SETTING_ON
                 "setting_off" -> VoiceAction.Kind.SETTING_OFF
+                "voice" -> VoiceAction.Kind.VOICE
                 else -> return@mapNotNull null
             }
             val item = a["item"] as? Map<*, *> ?: return@mapNotNull null

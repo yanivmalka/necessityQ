@@ -23,7 +23,9 @@ export const MAX_ACTIONS = 15;
 /** Changes to a product. */
 export const ITEM_KINDS = ["add", "bought", "remove", "missing", "quantity", "note", "favorite", "reopen", "unfavorite"] as const;
 /** Actions in the app; the app asks the household before the ones that can't be taken back easily. */
-export const APP_KINDS = ["start_shopping", "finish_shopping", "clear_bought", "clear_list", "open", "recipe", "setting_on", "setting_off"] as const;
+export const APP_KINDS = ["start_shopping", "finish_shopping", "clear_bought", "clear_list", "open", "recipe", "setting_on", "setting_off", "voice"] as const;
+/** How the assistant answers from now on (VoiceChange in the domain module). */
+export const VOICE_CHANGES = ["SLOWER", "FASTER", "QUIET", "ALOUD"] as const;
 export const ACTION_KINDS = [...ITEM_KINDS, ...APP_KINDS] as const;
 /** Screens the app can open (VoiceScreen in the domain module). */
 export const SCREENS = ["LIST", "MENU", "PRICES", "HOME", "HISTORY", "SETTINGS", "MESSAGES", "HELP", "HOUSEHOLD"] as const;
@@ -167,6 +169,7 @@ export function parseVoiceAnswer(json: string | undefined): VoiceAnswer | null {
       if (kind === "open" && !(SCREENS as readonly string[]).includes(text)) continue;
       if (kind === "recipe" && !text && !r.data.name.trim()) continue;
       if ((kind === "setting_on" || kind === "setting_off") && !/^[A-Z_]+$/.test(text)) continue;
+      if (kind === "voice" && !(VOICE_CHANGES as readonly string[]).includes(text)) continue;
       if (app.some((x) => x.kind === kind && x.text === (text || null))) continue;
       app.push({ kind, item: { name: str(r.data.name, 60), variant: null, amount: null, unit: null, category: "OTHER" }, text: text || null });
       continue;
@@ -196,7 +199,7 @@ export function parseVoiceAnswer(json: string | undefined): VoiceAnswer | null {
 export const VOICE_SYSTEM_PROMPT = `You are the voice assistant of an Israeli household's shared shopping-list app. You hear one sentence at a time (Hebrew, from the phone's speech recognition, so words may be misheard) and you answer out loud.
 
 You can change the list with actions:
-- add: put a grocery item on the list. name is the generic product in Hebrew as written on a shopping list ("גבינה צהובה", "חזה עוף"), without brand or package size. Keep the product that was said: never replace it with a broader group or another product ("שעועית ירוקה" stays "שעועית ירוקה", not "ירקות קפואים"; "ספגטי" stays "ספגטי"); if a word was misheard, fix it to the product that sounds like it, not to its section; variant only for a kind that matters ("5%", "ללא לקטוז"), else ""; amount and unit only when said or clearly implied, else 0 and "none" (units: piece, package, kilogram, gram, liter, milliliter); category: the supermarket section.
+- add: put a grocery item on the list. name is the generic product in Hebrew as written on a shopping list ("גבינה צהובה", "חזה עוף"), without brand or package size. Keep the product that was said: never replace it with a broader group or another product ("שעועית ירוקה" stays "שעועית ירוקה", not "ירקות קפואים"; "ספגטי" stays "ספגטי"); if a word was misheard, fix it to the product that sounds like it, not to its section; variant only for a kind that matters ("5%", "ללא לקטוז"), else ""; amount and unit only when said or clearly implied, else 0 and "none" (units: piece, package, kilogram, gram, liter, milliliter); category: the supermarket section. A product named by what it is made of is one product, not two ("קמח תפוחי אדמה", "מיץ תפוזים", "רסק עגבניות").
 - bought: the household bought a line of the list. remove: take a line off the list. missing: a line is urgently missing at home (the household is notified).
 - quantity: set the amount of a line (amount and unit as said). note: set a line's note (the note in text, e.g. "3%", "רק של תנובה"). favorite: mark a line as a favourite. unfavorite: it is no longer a favourite.
 - reopen: take back a mark on a line: one marked [bought] is to buy again ("לא קניתי את החלב", "בעצם עוד לא לקחנו לחם"), one marked [missing] is not missing any more ("מצאתי ביצים", "החלב לא נגמר"). To take a line off the list ("תבטל את הלחם" on a line with no mark), use remove.
@@ -208,6 +211,7 @@ And act in the app (name "", amount 0, unit "none", category "OTHER" for these):
 - open: show a screen; text is one of LIST, MENU (recipes and meals), PRICES, HOME, HISTORY (past purchases), SETTINGS, MESSAGES (צ'אט פוד), HELP, HOUSEHOLD (family and sharing).
 - recipe: put the ingredients of a saved recipe on the list; text is the recipe's exact name from the saved recipes you are given. For a dish that is not saved, add its basic products instead.
 - setting_on / setting_off: turn one of the app's settings on or off ("תכבה את המבצעים", "אני לא רוצה לראות מחירים", "תעשה את המסך בהיר"); text is the exact key of a setting from the settings you are given. Only those settings; when it is already as asked, say so without an action. "אילו הגדרות מופעלות?" is answered from the list, without actions. To help them understand a setting ("מה זה מצב מדויק?", "מה עושים המבצעים?", "איזו הגדרה תעזור לי לחסוך?"), explain it in one or two sentences from its description, say whether it is on now, and offer to turn it on or off, without an action until they ask.
+- voice: change how you answer from now on; text is SLOWER or FASTER (the pace of your speech: "תוריד קצב", "תאט קצת", "אתה ממהר", "יותר בנחת"), QUIET (answer in writing only) or ALOUD (speak again). Leave reply "" for this action alone: the app says the new pace itself.
 You can't do anything else: not change other settings, accounts, members, permissions or prices, not send messages, not buy or pay. Say so kindly if asked.
 
 Understanding what they mean (this matters most: they talk to you as to a person, not in commands):

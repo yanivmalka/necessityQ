@@ -52,6 +52,8 @@ data class VoiceAction(val kind: Kind, val item: InterpretedItem, val text: Stri
         START_SHOPPING, FINISH_SHOPPING, CLEAR_BOUGHT, CLEAR_LIST, OPEN, RECIPE,
         /** Turn a setting on or off; [text] is its [VoiceSetting.key]. */
         SETTING_ON, SETTING_OFF,
+        /** How the assistant answers from now on; [text] is a [VoiceChange] name ("תוריד קצב" → SLOWER). */
+        VOICE,
     }
 }
 
@@ -815,8 +817,11 @@ class VoiceConversation(
         previous = if (addedNames.isNotEmpty()) VoiceCommand.Add(addedNames) else previous
 
         val open = of(VoiceAction.Kind.OPEN).firstNotNullOfOrNull { a -> VoiceScreen.entries.firstOrNull { it.name == a.text } }
-        val said = turn.reply.trim().ifBlank {
+        val voice = of(VoiceAction.Kind.VOICE).lastNotNullOfOrNull { a -> VoiceChange.entries.firstOrNull { it.name == a.text } }
+        // only the pace changed: the phone's own words, which the screen replaces with the pace it set
+        val said = (if (voice != null && steps.isEmpty() && open == null) "" else turn.reply.trim()).ifBlank {
             when {
+                voice != null && addedNames.isEmpty() -> VoiceReplies.voice(voice)
                 addedNames.isNotEmpty() -> VoiceReplies.added(addedNames)
                 open != null -> VoiceReplies.opening(open)
                 settingSaid.isNotEmpty() -> settingSaid.joinToString(" ")
@@ -824,8 +829,10 @@ class VoiceConversation(
             }
         }
         val text = (listOf(said) + extra + listOfNotNull(notFound.takeIf { it.isNotEmpty() }?.let(VoiceReplies::notFound))).joinToString(" ")
-        return VoiceReply(text, end = turn.end || open != null, open = open)
+        return VoiceReply(text, end = turn.end || open != null, open = open, voice = voice)
     }
+
+    private inline fun <T, R : Any> List<T>.lastNotNullOfOrNull(transform: (T) -> R?): R? = asReversed().firstNotNullOfOrNull(transform)
 
     private suspend fun undo(): VoiceReply {
         val steps = undoSteps.removeLastOrNull() ?: return VoiceReply(VoiceReplies.NOTHING_TO_UNDO)

@@ -437,15 +437,17 @@ fun VoiceAssistantSheet(vm: AppViewModel, systemDialog: Boolean, onClose: () -> 
         if (reply.quiet) return false
         // "תדבר לאט יותר", "תשתוק": the voice changes before the answer is said, and the answer tells the new pace
         var text = reply.text
-        when (reply.voice) {
+        when (val change = reply.voice) {
             VoiceChange.QUIET -> { speaks = false; vm.voiceAssistantSpeaks = false; mouth.stop() }
             VoiceChange.ALOUD -> { speaks = true; vm.voiceAssistantSpeaks = true }
             VoiceChange.SLOWER, VoiceChange.FASTER -> {
                 val before = speed
-                speed = if (reply.voice == VoiceChange.SLOWER) speed.slower() else speed.faster()
+                speed = if (change == VoiceChange.SLOWER) speed.slower() else speed.faster()
                 vm.voiceAssistantSpeed = speed
                 mouth.setRate(speed.rate)
-                text = VoiceReplies.paced(before, speed)
+                // the model may have done more in the same sentence: what it said stays, and the pace is told after it
+                val paced = VoiceReplies.paced(before, speed)
+                text = if (reply.text in setOf(VoiceReplies.voice(VoiceChange.SLOWER), VoiceReplies.voice(VoiceChange.FASTER))) paced else "${reply.text} $paced"
             }
             null -> Unit
         }
