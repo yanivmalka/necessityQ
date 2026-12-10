@@ -394,6 +394,7 @@ private fun ListSettings(vm: AppViewModel) {
     val voiceOn by vm.voiceAssistantOn.collectAsStateWithLifecycle()
     val twoFingers by vm.voiceTwoFingers.collectAsStateWithLifecycle()
     val precise by vm.voiceAssistantPreciseState.collectAsStateWithLifecycle()
+    val chatty by vm.voiceAssistantChattyState.collectAsStateWithLifecycle()
     val voiceChat by vm.voiceAssistantChat.collectAsStateWithLifecycle()
     SettingsCard("עוזר קולי", "אפשר גם לבקש ממנו להדליק או לכבות הגדרות, למשל \"תכבה את המבצעים\".") {
         OptionRow("העוזר הקולי פעיל", voiceOn, vm::setVoiceAssistantOn)
@@ -401,6 +402,8 @@ private fun ListSettings(vm: AppViewModel) {
         if (voiceOn) {
             OptionRow("פתיחה בנקישה כפולה בשתי אצבעות, מכל מסך", twoFingers, vm::setVoiceTwoFingers)
             OptionRow("מצב מדויק: שואל סוג, חברה וכמות לפני הוספה", precise) { vm.voiceAssistantPrecise = it }
+            // off: short answers, to the point
+            OptionRow("סגנון שיחתי: משפטים מלאים, הסבר קצר ושאלת המשך", chatty) { vm.voiceAssistantChatty = it }
             // off: only the cart on the screen; the conversation is still kept and saved
             OptionRow("הצגת השיחה בכתב (כבוי: רק העגלה על המסך)", voiceChat, vm::setVoiceAssistantChat)
         }
