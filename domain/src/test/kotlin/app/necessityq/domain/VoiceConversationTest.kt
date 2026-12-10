@@ -42,6 +42,8 @@ class VoiceConversationTest {
         }
 
         override suspend fun setQuantity(line: ListLine, quantity: Quantity?) = set(line) { it.copy(quantity = quantity) }
+        var packs = mapOf<String, Pack>()
+        override fun packOf(itemId: String) = packs[itemId]
         override suspend fun setNote(line: ListLine, note: String?) = set(line) { it.copy(note = note) }
         val favs = mutableSetOf<String>()
         override fun favorites() = favs.toSet()
@@ -115,8 +117,9 @@ class VoiceConversationTest {
         assertEquals("הוספתי ביצים. שמעתי ביצים פעמיים ורשמתי פעם אחת. כמה ביצים צריך?", talk.respond("תוסיף ביצים וביצים").text)
         list.sync()
         assertEquals(listOf("ביצים"), list.open())
+        // eggs are sold in packs of 6, 12 or 30: two eggs are the smallest pack (#170)
         talk.respond("שתיים")
-        assertEquals(2.0, list.lines.single().quantity?.amount ?: 0.0, 0.0)
+        assertEquals(6.0, list.lines.single().quantity?.amount ?: 0.0, 0.0)
     }
 
     @Test
@@ -127,6 +130,55 @@ class VoiceConversationTest {
         assertEquals("איזה ביצים, ובכמה?", talk.respond("תוסיף ביצים").text)
         assertTrue(list.open().isEmpty())
         assertTrue(brain.lastState!!.precise)
+    }
+
+    @Test
+    fun `an amount is rounded up to whole packs of the product the household chose (#170)`() = runBlocking {
+        val milk = QuickEntryParser.parse("חלב")!!.item.id
+        val list = FakeList()
+        list.packs = mapOf(milk to Pack(each = Quantity(2.0, QuantityUnit.LITER)))
+        val talk = VoiceConversation("h", list, brain = null)
+        val said = talk.respond("3 ליטר חלב").text
+        assertEquals(Quantity(4.0, QuantityUnit.LITER), list.lines.single().quantity)
+        assertTrue(said, said.contains("4 ליטר, 2 אריזות של 2 ליטר"))
+        // a whole number of packs stays as said, and nothing more is said about it
+        val other = FakeList().also { it.packs = list.packs }
+        val plain = VoiceConversation("h", other, brain = null).respond("4 ליטר חלב").text
+        assertEquals(Quantity(4.0, QuantityUnit.LITER), other.lines.single().quantity)
+        assertFalse(plain, plain.contains("לפי המוצר שבחרתם"))
+        // changing the amount by voice keeps to whole packs too
+        talk.respond("תשנה את החלב ל-5 ליטר")
+        assertEquals(Quantity(6.0, QuantityUnit.LITER), list.lines.single().quantity)
+    }
+
+    @Test
+    fun `every product is rounded to the packs it is sold in, also with no product chosen (#170)`() = runBlocking {
+        val list = FakeList()
+        val talk = VoiceConversation("h", list, brain = null)
+        val sugar = talk.respond("500 גרם סוכר").text
+        assertEquals(1000.0, list.lines.single().quantity!!.baseAmount, 1e-9)
+        assertTrue(sugar, sugar.contains("באריזות שלמות"))
+        val eggs = FakeList()
+        VoiceConversation("h", eggs, brain = null).respond("15 ביצים")
+        assertEquals(Quantity.pieces(18), eggs.lines.single().quantity)
+        // what is sold loose, or already whole packs, stays as said
+        val loose = FakeList()
+        val tomatoes = VoiceConversation("h", loose, brain = null).respond("3 עגבניות").text
+        assertEquals(Quantity.pieces(3), loose.lines.single().quantity)
+        assertFalse(tomatoes, tomatoes.contains("באריזות"))
+    }
+
+    @Test
+    fun `the model's amounts are rounded to whole packs too (#170)`() = runBlocking {
+        val milk = QuickEntryParser.parse("חלב")!!.item.id
+        val list = FakeList()
+        list.packs = mapOf(milk to Pack(each = Quantity(2.0, QuantityUnit.LITER)))
+        val brain = FakeBrain(mapOf("אממ תביא שלושה ליטר חלב" to VoiceTurn(
+            listOf(VoiceAction(VoiceAction.Kind.ADD, InterpretedItem("חלב", null, 3.0, "liter", "DAIRY"))), "הוספתי 3 ליטר חלב.", end = false,
+        )))
+        val said = VoiceConversation("h", list, brain).respond("אממ תביא שלושה ליטר חלב").text
+        assertEquals(Quantity(4.0, QuantityUnit.LITER), list.lines.single().quantity)
+        assertTrue(said, said.contains("לפי המוצר שבחרתם"))
     }
 
     @Test
