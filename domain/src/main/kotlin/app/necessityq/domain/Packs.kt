@@ -236,6 +236,9 @@ object HouseholdPacks {
         return null
     }
 
+    /** The pack of one size ("1 ליטר": a 1 L bottle; "30": a tray of 30). */
+    fun packOf(size: Quantity): Pack = packOfSize(size)
+
     private fun packOfSize(size: Quantity): Pack =
         if (size.dimension == Dimension.COUNT) Pack(Math.round(size.amount).toInt().coerceAtLeast(1)) else Pack(1, size)
 

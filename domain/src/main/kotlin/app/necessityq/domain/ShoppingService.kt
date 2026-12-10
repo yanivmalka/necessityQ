@@ -151,7 +151,9 @@ class ShoppingService(
             atHome = active.filter { it.atHome }.map { it.itemId }.toSet(),
             people = people,
             packs = (lines.map { it.identity } + stats.values.map { it.identity }).distinctBy { it.id }
-                .mapNotNull { id -> sizer.packFor(id)?.let { id.id to it } }.toMap(),
+                .mapNotNull { id -> sizer.packFor(id)?.let { id.id to it } }.toMap() +
+                // a line asked in its own size ("3 בקבוקים של ליטר") is shown, stepped and priced by it
+                lines.filter { it.status == LineStatus.NEEDED }.mapNotNull { l -> l.packSize?.let { l.itemId to HouseholdPacks.packOf(it) } }.toMap(),
         )
     }
 
@@ -184,6 +186,8 @@ class ShoppingService(
         source: LineSource,
         current: List<ListLine>,
         recipe: String? = null,
+        /** The size of one pack for the line ([ListLine.packSize]), when it was asked for; null leaves it as it is. */
+        packSize: Quantity? = null,
     ) {
         // far beyond any home purchase of this item (750 יח' of cheese) is a slip: made usual. A merely large
         // amount is kept and flagged on the list until someone confirms it (QuantityNorms.warningFor).
@@ -195,6 +199,7 @@ class ShoppingService(
         when (val decision = ListRules.decideAdd(current, item.id, quantity, item.name)) {
             is ListRules.AddDecision.Merge -> {
                 repository.updateLineQuantity(householdId, decision.lineId, decision.quantity, now)
+                if (packSize != null) repository.updateLinePackSize(householdId, decision.lineId, packSize, now)
                 // the existing line now also serves this dish: say so, and how much the dish needs
                 if (part != null) {
                     val line = current.firstOrNull { it.id == decision.lineId }
@@ -221,6 +226,7 @@ class ShoppingService(
                     updatedAtMillis = now,
                     recipe = recipe,
                     recipeParts = listOfNotNull(part),
+                    packSize = packSize,
                 ),
             )
         }
@@ -279,6 +285,13 @@ class ShoppingService(
 
     suspend fun changeQuantity(householdId: String, line: ListLine, quantity: Quantity?) =
         repository.updateLineQuantity(householdId, line.id, quantity, clock.nowMillis())
+
+    /** Sets the amount of a line and the size of its packs ("3 בקבוקים של ליטר"). */
+    suspend fun changeQuantity(householdId: String, line: ListLine, quantity: Quantity?, packSize: Quantity?) {
+        val now = clock.nowMillis()
+        repository.updateLineQuantity(householdId, line.id, quantity, now)
+        repository.updateLinePackSize(householdId, line.id, packSize, now)
+    }
 
     /** Sets the amount and confirms it is meant, even though it is more than usual for the item. */
     suspend fun changeQuantityApproved(householdId: String, line: ListLine, quantity: Quantity) {

@@ -332,9 +332,11 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
             return parsed.item.displayName
         }
 
-        override suspend fun addItem(item: app.necessityq.domain.ProposedItem): String {
+        override suspend fun addItem(item: app.necessityq.domain.ProposedItem): String = addItem(item, null)
+
+        override suspend fun addItem(item: app.necessityq.domain.ProposedItem, packSize: Quantity?): String {
             val (hid, uid, lines) = signedIn()
-            container.service.add(hid, uid, item.identity, item.quantity, LineSource.MANUAL, lines)
+            container.service.add(hid, uid, item.identity, item.quantity, LineSource.MANUAL, lines, packSize = packSize)
             _added.tryEmit(item.identity.id)
             return item.identity.displayName
         }
@@ -368,7 +370,9 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
         override suspend fun unAdd(itemId: String, before: ListLine?) {
             val (hid, _, lines) = signedIn()
             val now = lines.firstOrNull { it.itemId == itemId && it.status == LineStatus.NEEDED } ?: return
-            if (before == null) container.service.delete(hid, now) else container.service.changeQuantity(hid, now, before.quantity)
+            if (before == null) container.service.delete(hid, now)
+            else if (now.packSize != before.packSize) container.service.changeQuantity(hid, now, before.quantity, before.packSize)
+            else container.service.changeQuantity(hid, now, before.quantity)
         }
 
         override suspend fun setQuantity(line: ListLine, quantity: Quantity?) {
@@ -376,7 +380,12 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
             container.service.changeQuantity(hid, line, quantity)
         }
 
-        // the household's product for the item: what is said is added in whole packs of it (#170)
+        override suspend fun setQuantity(line: ListLine, quantity: Quantity?, packSize: Quantity?) {
+            val (hid, _, _) = signedIn()
+            container.service.changeQuantity(hid, line, quantity, packSize)
+        }
+
+        // the pack of the item: the line's own size, else the household's product (#170)
         override fun packOf(itemId: String): app.necessityq.domain.Pack? = this@AppViewModel.packOf(itemId)
 
         override suspend fun setNote(line: ListLine, note: String?) {
@@ -1986,8 +1995,8 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
             .mapLatest { (snap, loaded, primary, preferred) ->
                 val prices = primary?.let { loaded.at(it) } ?: return@mapLatest emptyMap()
                 val index = indexFor(prices)
-                snap?.lines.orEmpty().distinctBy { it.itemId }.mapNotNull { line ->
-                    app.necessityq.domain.ItemPrices.info(index, line.name, line.variant, preferred[line.itemId])?.let { line.itemId to it }
+                snap?.lines.orEmpty().sortedBy { it.status != LineStatus.NEEDED }.distinctBy { it.itemId }.mapNotNull { line ->
+                    app.necessityq.domain.ItemPrices.info(index, line.name, line.variant, app.necessityq.domain.LineSizes.preferredCode(index, line, preferred[line.itemId]))?.let { line.itemId to it }
                 }.toMap().also { if (snap != null) pricedFor.value = primary }
             }
             .flowOn(kotlinx.coroutines.Dispatchers.Default)
@@ -2044,10 +2053,10 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
             CompareInputs(infos, loaded, followed, preferred)
         }
             .mapLatest { (infos, loaded, followed, preferred) ->
-                val lines = snapshot.value?.lines.orEmpty().distinctBy { it.itemId }.associateBy { it.itemId }
+                val lines = snapshot.value?.lines.orEmpty().sortedBy { it.status != LineStatus.NEEDED }.distinctBy { it.itemId }.associateBy { it.itemId }
                 infos.mapNotNull { (itemId, here) ->
                     val line = lines[itemId] ?: return@mapNotNull null
-                    compare(here, line.name, line.variant, preferred[itemId], otherLoaded(here.branchId, loaded, followed))?.let { itemId to it }
+                    compare(here, line.name, line.variant, if (line.packSize != null) here.preferred?.code else preferred[itemId], otherLoaded(here.branchId, loaded, followed))?.let { itemId to it }
                 }.toMap()
             }
             .flowOn(kotlinx.coroutines.Dispatchers.Default)
@@ -2168,7 +2177,7 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
                 followed.mapNotNull { id -> loaded.at(id) }.associate { bp ->
                     val index = indexFor(bp)
                     bp.branchId to distinct.mapNotNull { line ->
-                        app.necessityq.domain.ItemPrices.info(index, line.name, line.variant, preferred[line.itemId])?.let { line.itemId to it }
+                        app.necessityq.domain.ItemPrices.info(index, line.name, line.variant, app.necessityq.domain.LineSizes.preferredCode(index, line, preferred[line.itemId]))?.let { line.itemId to it }
                     }.toMap()
                 }.also { if (snapshot.value != null) promoInfosFor.value = primaryBranchId.value }
             }

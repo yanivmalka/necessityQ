@@ -61,6 +61,12 @@ class FirebaseShoppingRepository(
         )
     }
 
+    override suspend fun updateLinePackSize(householdId: String, lineId: String, size: Quantity?, atMillis: Long) {
+        linesRef(householdId).document(lineId).update(
+            mapOf("packSize" to FirestoreMapping.quantityToMap(size), "updatedAt" to atMillis),
+        )
+    }
+
     override suspend fun approveLineQuantity(householdId: String, lineId: String, quantity: Quantity, atMillis: Long) {
         linesRef(householdId).document(lineId).update(
             mapOf("approvedQuantity" to FirestoreMapping.quantityToMap(quantity), "updatedAt" to atMillis),
