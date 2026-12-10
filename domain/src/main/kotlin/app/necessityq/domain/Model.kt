@@ -72,6 +72,11 @@ data class ListLine(
      * line (see [QuantityNorms.warningFor]).
      */
     val approvedQuantity: Quantity? = null,
+    /**
+     * The size of one pack for this line, as it was asked for ("3 ליטר חלב": bottles of 1 ליטר); it wins over the
+     * household's product for this line only ([HouseholdPacks]). Null: the household's pack, as before.
+     */
+    val packSize: Quantity? = null,
 ) {
     val identity: ItemIdentity get() = ItemIdentity(name, variant, category)
     val displayName: String get() = identity.displayName

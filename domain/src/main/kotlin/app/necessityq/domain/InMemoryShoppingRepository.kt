@@ -45,6 +45,12 @@ open class InMemoryShoppingRepository(
             s.copy(lines = s.lines + (lineId to line.copy(quantity = quantity, updatedAtMillis = atMillis)))
         }
 
+    override suspend fun updateLinePackSize(householdId: String, lineId: String, size: Quantity?, atMillis: Long) =
+        mutate { s ->
+            val line = s.lines[lineId] ?: return@mutate s
+            s.copy(lines = s.lines + (lineId to line.copy(packSize = size, updatedAtMillis = atMillis)))
+        }
+
     override suspend fun approveLineQuantity(householdId: String, lineId: String, quantity: Quantity, atMillis: Long) =
         mutate { s ->
             val line = s.lines[lineId] ?: return@mutate s

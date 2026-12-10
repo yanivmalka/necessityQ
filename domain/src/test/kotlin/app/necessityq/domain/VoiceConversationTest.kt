@@ -25,10 +25,12 @@ class VoiceConversationTest {
             return parsed.item.displayName
         }
         override suspend fun addItem(item: ProposedItem): String { put(item.identity, item.quantity); return item.identity.displayName }
-        private fun put(identity: ItemIdentity, quantity: Quantity?) {
+        override suspend fun addItem(item: ProposedItem, packSize: Quantity?): String { put(item.identity, item.quantity, packSize); return item.identity.displayName }
+        private fun put(identity: ItemIdentity, quantity: Quantity?, packSize: Quantity? = null) {
             val now = lines()
             val i = if (now.none { it.itemId == identity.id && it.status == LineStatus.NEEDED }) -1 else lines.indexOfFirst { it.itemId == identity.id && it.status == LineStatus.NEEDED }
-            if (i >= 0) lines[i] = lines[i].copy(quantity = quantity) else lines += line("${next++}", identity.displayName).copy(quantity = quantity)
+            if (i >= 0) lines[i] = lines[i].copy(quantity = quantity, packSize = packSize ?: lines[i].packSize)
+            else lines += line("${next++}", identity.displayName).copy(quantity = quantity, packSize = packSize)
         }
         private fun set(line: ListLine, change: (ListLine) -> ListLine) { val i = lines.indexOfFirst { it.id == line.id }; lines[i] = change(lines[i]) }
         override suspend fun bought(line: ListLine) = set(line) { it.copy(status = LineStatus.BOUGHT) }
@@ -38,10 +40,11 @@ class VoiceConversationTest {
         override suspend fun restore(line: ListLine) = set(line) { it.copy(status = line.status) }
         override suspend fun unAdd(itemId: String, before: ListLine?) {
             if (before == null) lines.removeAll { it.itemId == itemId && it.status == LineStatus.NEEDED }
-            else set(before) { it.copy(quantity = before.quantity) }
+            else set(before) { it.copy(quantity = before.quantity, packSize = before.packSize) }
         }
 
         override suspend fun setQuantity(line: ListLine, quantity: Quantity?) = set(line) { it.copy(quantity = quantity) }
+        override suspend fun setQuantity(line: ListLine, quantity: Quantity?, packSize: Quantity?) = set(line) { it.copy(quantity = quantity, packSize = packSize) }
         var packs = mapOf<String, Pack>()
         override fun packOf(itemId: String) = packs[itemId]
         override suspend fun setNote(line: ListLine, note: String?) = set(line) { it.copy(note = note) }
@@ -132,53 +135,79 @@ class VoiceConversationTest {
         assertTrue(brain.lastState!!.precise)
     }
 
+    private val liter = Quantity(1.0, QuantityUnit.LITER)
+    private fun liters(n: Number) = Quantity(n.toDouble(), QuantityUnit.LITER)
+    private val milk = QuickEntryParser.parse("חלב")!!.item.id
+
     @Test
-    fun `an amount is rounded up to whole packs of the product the household chose (#170)`() = runBlocking {
-        val milk = QuickEntryParser.parse("חלב")!!.item.id
-        val list = FakeList()
-        list.packs = mapOf(milk to Pack(each = Quantity(2.0, QuantityUnit.LITER)))
+    fun `an amount is recorded in a size that makes it exactly, the smallest one (#170)`() = runBlocking {
+        // the household chose a 2 L carton, but milk is also sold in 1 L: 3 L are three 1 L bottles
+        val list = FakeList().apply { packs = mapOf(milk to Pack(each = liters(2))) }
         val talk = VoiceConversation("h", list, brain = null)
         val said = talk.respond("3 ליטר חלב").text
-        assertEquals(Quantity(4.0, QuantityUnit.LITER), list.lines.single().quantity)
-        assertTrue(said, said.contains("4 ליטר, 2 אריזות של 2 ליטר"))
-        // a whole number of packs stays as said, and nothing more is said about it
-        val other = FakeList().also { it.packs = list.packs }
-        val plain = VoiceConversation("h", other, brain = null).respond("4 ליטר חלב").text
-        assertEquals(Quantity(4.0, QuantityUnit.LITER), other.lines.single().quantity)
-        assertFalse(plain, plain.contains("לפי המוצר שבחרתם"))
-        // changing the amount by voice keeps to whole packs too
+        assertEquals(liters(3), list.lines.single().quantity)
+        assertEquals(liter, list.lines.single().packSize)
+        assertTrue(said, said.contains("3 אריזות של 1 ליטר"))
+        // what the household's own size makes exactly is in its size
+        val other = FakeList().apply { packs = list.packs }
+        VoiceConversation("h", other, brain = null).respond("4 ליטר חלב")
+        assertEquals(liters(4), other.lines.single().quantity)
+        assertEquals(liters(2), other.lines.single().packSize)
+        // changing the amount by voice too, and "תבטל" puts back the amount and the size
         talk.respond("תשנה את החלב ל-5 ליטר")
-        assertEquals(Quantity(6.0, QuantityUnit.LITER), list.lines.single().quantity)
+        assertEquals(liters(5), list.lines.single().quantity)
+        assertEquals(liter, list.lines.single().packSize)
     }
 
     @Test
-    fun `every product is rounded to the packs it is sold in, also with no product chosen (#170)`() = runBlocking {
+    fun `a count with no measure is that many of the smallest size (#170)`() = runBlocking {
+        val list = FakeList().apply { packs = mapOf(milk to Pack(each = liters(2))) }
+        val said = VoiceConversation("h", list, brain = null).respond("3 חלב").text
+        assertEquals(liters(3), list.lines.single().quantity)
+        assertEquals(liter, list.lines.single().packSize)
+        assertTrue(said, said.contains("3 אריזות של 1 ליטר"))
+    }
+
+    @Test
+    fun `what no size makes exactly is whole packs of the smallest, and eggs whole trays (#170)`() = runBlocking {
         val list = FakeList()
-        val talk = VoiceConversation("h", list, brain = null)
-        val sugar = talk.respond("500 גרם סוכר").text
+        val sugar = VoiceConversation("h", list, brain = null).respond("500 גרם סוכר").text
         assertEquals(1000.0, list.lines.single().quantity!!.baseAmount, 1e-9)
-        assertTrue(sugar, sugar.contains("באריזות שלמות"))
+        assertEquals(1000.0, list.lines.single().packSize!!.baseAmount, 1e-9)
+        assertTrue(sugar, sugar.contains("אריזה אחת של 1 קילו"))
         val eggs = FakeList()
         VoiceConversation("h", eggs, brain = null).respond("15 ביצים")
         assertEquals(Quantity.pieces(18), eggs.lines.single().quantity)
-        // what is sold loose, or already whole packs, stays as said
+        // what is sold loose stays as said, with no size
         val loose = FakeList()
         val tomatoes = VoiceConversation("h", loose, brain = null).respond("3 עגבניות").text
         assertEquals(Quantity.pieces(3), loose.lines.single().quantity)
-        assertFalse(tomatoes, tomatoes.contains("באריזות"))
+        assertEquals(null, loose.lines.single().packSize)
+        assertFalse(tomatoes, tomatoes.contains("אריזות"))
     }
 
     @Test
-    fun `the model's amounts are rounded to whole packs too (#170)`() = runBlocking {
-        val milk = QuickEntryParser.parse("חלב")!!.item.id
-        val list = FakeList()
-        list.packs = mapOf(milk to Pack(each = Quantity(2.0, QuantityUnit.LITER)))
+    fun `undo takes back the size with the amount (#170)`() = runBlocking {
+        val list = FakeList().apply { packs = mapOf(milk to Pack(each = liters(2))) }
+        val talk = VoiceConversation("h", list, brain = null)
+        talk.respond("4 ליטר חלב")
+        talk.respond("תשנה את החלב ל-3 ליטר")
+        assertEquals(liter, list.lines.single().packSize)
+        talk.respond("תבטל")
+        assertEquals(liters(4), list.lines.single().quantity)
+        assertEquals(liters(2), list.lines.single().packSize)
+    }
+
+    @Test
+    fun `the model's amounts are recorded in sizes too (#170)`() = runBlocking {
+        val list = FakeList().apply { packs = mapOf(milk to Pack(each = liters(2))) }
         val brain = FakeBrain(mapOf("אממ תביא שלושה ליטר חלב" to VoiceTurn(
             listOf(VoiceAction(VoiceAction.Kind.ADD, InterpretedItem("חלב", null, 3.0, "liter", "DAIRY"))), "הוספתי 3 ליטר חלב.", end = false,
         )))
         val said = VoiceConversation("h", list, brain).respond("אממ תביא שלושה ליטר חלב").text
-        assertEquals(Quantity(4.0, QuantityUnit.LITER), list.lines.single().quantity)
-        assertTrue(said, said.contains("לפי המוצר שבחרתם"))
+        assertEquals(liters(3), list.lines.single().quantity)
+        assertEquals(liter, list.lines.single().packSize)
+        assertTrue(said, said.contains("3 אריזות של 1 ליטר"))
     }
 
     @Test
@@ -483,7 +512,7 @@ class VoiceConversationTest {
     fun `changes an amount, and undo puts it back`() = runBlocking {
         val list = FakeList("חלב")
         val talk = VoiceConversation("h", list, brain = null)
-        assertEquals("עדכנתי: חלב, 3 ליטר.", talk.respond("תשנה את החלב ל-3 ליטר").text)
+        assertEquals("עדכנתי: חלב, 3 ליטר, 3 אריזות של 1 ליטר.", talk.respond("תשנה את החלב ל-3 ליטר").text)
         assertEquals(Quantity(3.0, QuantityUnit.LITER), list.lines.single().quantity)
         talk.respond("תבטל")
         assertEquals(null, list.lines.single().quantity)
@@ -679,7 +708,7 @@ class VoiceConversationTest {
         val list = FakeList("חלב")
         val talk = VoiceConversation("h", list, brain = null)
         assertEquals("חלב כבר ברשימה.", talk.respond("תוסיף חלב").text)
-        assertEquals("עדכנתי את הכמות של חלב.", talk.respond("תוסיף 2 חלב").text)
+        assertEquals("עדכנתי את הכמות של חלב. רשמתי חלב: 2 אריזות של 1 ליטר.", talk.respond("תוסיף 2 חלב").text)
         assertEquals("הוספתי לחם. חלב כבר ברשימה. מה עוד?", talk.respond("תוסיף לחם וחלב").text)
     }
 
