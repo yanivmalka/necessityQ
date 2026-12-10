@@ -376,6 +376,9 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
             container.service.changeQuantity(hid, line, quantity)
         }
 
+        // the household's product for the item: what is said is added in whole packs of it (#170)
+        override fun packOf(itemId: String): app.necessityq.domain.Pack? = this@AppViewModel.packOf(itemId)
+
         override suspend fun setNote(line: ListLine, note: String?) {
             val (hid, _, _) = signedIn()
             container.service.changeNote(hid, line, note)

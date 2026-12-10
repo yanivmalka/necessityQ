@@ -42,6 +42,8 @@ class VoiceConversationTest {
         }
 
         override suspend fun setQuantity(line: ListLine, quantity: Quantity?) = set(line) { it.copy(quantity = quantity) }
+        var packs = mapOf<String, Pack>()
+        override fun packOf(itemId: String) = packs[itemId]
         override suspend fun setNote(line: ListLine, note: String?) = set(line) { it.copy(note = note) }
         val favs = mutableSetOf<String>()
         override fun favorites() = favs.toSet()
@@ -127,6 +129,38 @@ class VoiceConversationTest {
         assertEquals("איזה ביצים, ובכמה?", talk.respond("תוסיף ביצים").text)
         assertTrue(list.open().isEmpty())
         assertTrue(brain.lastState!!.precise)
+    }
+
+    @Test
+    fun `an amount is rounded up to whole packs of the product the household chose (#170)`() = runBlocking {
+        val milk = QuickEntryParser.parse("חלב")!!.item.id
+        val list = FakeList()
+        list.packs = mapOf(milk to Pack(each = Quantity(2.0, QuantityUnit.LITER)))
+        val talk = VoiceConversation("h", list, brain = null)
+        val said = talk.respond("3 ליטר חלב").text
+        assertEquals(Quantity(4.0, QuantityUnit.LITER), list.lines.single().quantity)
+        assertTrue(said, said.contains("4 ליטר, 2 אריזות של 2 ליטר"))
+        // a whole number of packs stays as said, and nothing more is said about it
+        val other = FakeList().also { it.packs = list.packs }
+        val plain = VoiceConversation("h", other, brain = null).respond("4 ליטר חלב").text
+        assertEquals(Quantity(4.0, QuantityUnit.LITER), other.lines.single().quantity)
+        assertFalse(plain, plain.contains("לפי המוצר שבחרתם"))
+        // changing the amount by voice keeps to whole packs too
+        talk.respond("תשנה את החלב ל-5 ליטר")
+        assertEquals(Quantity(6.0, QuantityUnit.LITER), list.lines.single().quantity)
+    }
+
+    @Test
+    fun `the model's amounts are rounded to whole packs too (#170)`() = runBlocking {
+        val milk = QuickEntryParser.parse("חלב")!!.item.id
+        val list = FakeList()
+        list.packs = mapOf(milk to Pack(each = Quantity(2.0, QuantityUnit.LITER)))
+        val brain = FakeBrain(mapOf("אממ תביא שלושה ליטר חלב" to VoiceTurn(
+            listOf(VoiceAction(VoiceAction.Kind.ADD, InterpretedItem("חלב", null, 3.0, "liter", "DAIRY"))), "הוספתי 3 ליטר חלב.", end = false,
+        )))
+        val said = VoiceConversation("h", list, brain).respond("אממ תביא שלושה ליטר חלב").text
+        assertEquals(Quantity(4.0, QuantityUnit.LITER), list.lines.single().quantity)
+        assertTrue(said, said.contains("לפי המוצר שבחרתם"))
     }
 
     @Test
