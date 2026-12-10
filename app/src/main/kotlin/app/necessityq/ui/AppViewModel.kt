@@ -248,6 +248,7 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
         val conversation = app.necessityq.domain.VoiceConversation(
             hid, voiceOps, container.voiceBrain,
             precise = { prefs.voiceAssistantPrecise },
+            chatty = { prefs.voiceAssistantChatty },
             people = { container.service.householdPeople(hid) },
         )
         val kept = if (!keepChat) emptyList() else voiceSession?.takeIf { it.householdId == hid }?.bubbles?.toList() ?: loadVoiceChat(hid)
@@ -294,6 +295,11 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
     var voiceAssistantPrecise: Boolean
         get() = prefs.voiceAssistantPrecise
         set(v) { prefs.voiceAssistantPrecise = v; voiceAssistantPreciseState.value = v }
+
+    val voiceAssistantChattyState = MutableStateFlow(prefs.voiceAssistantChatty)
+    var voiceAssistantChatty: Boolean
+        get() = prefs.voiceAssistantChatty
+        set(v) { prefs.voiceAssistantChatty = v; voiceAssistantChattyState.value = v }
 
     /** A double tap with two fingers opens the voice assistant from any screen; remembered on the phone. */
     val voiceTwoFingers = MutableStateFlow(prefs.voiceTwoFingers)
@@ -437,6 +443,7 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
             return app.necessityq.domain.Feature.entries.associate { s.keyOf(it) to (it in features.value) } + mapOf(
                 s.BRIGHT to brightTheme.value,
                 s.PRECISE to prefs.voiceAssistantPrecise,
+                s.CHATTY to prefs.voiceAssistantChatty,
                 s.TWO_FINGERS to voiceTwoFingers.value,
                 s.CHAT_SOUND to chatSound.value,
                 s.LOUD_MENTIONS to loudMentions.value,
@@ -455,6 +462,7 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
             when (key) {
                 s.BRIGHT -> setBrightTheme(on)
                 s.PRECISE -> voiceAssistantPrecise = on
+                s.CHATTY -> voiceAssistantChatty = on
                 s.TWO_FINGERS -> setVoiceTwoFingers(on)
                 s.CHAT_SOUND -> setChatSound(on)
                 s.LOUD_MENTIONS -> setLoudMentions(on)

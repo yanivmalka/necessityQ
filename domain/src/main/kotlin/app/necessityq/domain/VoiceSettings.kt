@@ -11,6 +11,7 @@ data class VoiceSetting(val key: String, val label: String, val words: List<Stri
 object VoiceSettings {
     const val BRIGHT = "BRIGHT"
     const val PRECISE = "PRECISE"
+    const val CHATTY = "CHATTY"
     const val TWO_FINGERS = "TWO_FINGERS"
     const val CHAT_SOUND = "CHAT_SOUND"
     const val LOUD_MENTIONS = "LOUD_MENTIONS"
@@ -46,6 +47,10 @@ object VoiceSettings {
             "צבעים בהירים וחזקים יותר, כדי לראות את הרשימה טוב גם בשמש או בסופר מואר."),
         VoiceSetting(PRECISE, "מצב מדויק", listOf("מצב מדוייק", "המצב המדויק"),
             "לפני שאני מוסיף מוצר, אני שואל איזה סוג, איזו חברה וכמה, כדי שהרשימה תהיה מדויקת."),
+        VoiceSetting(CHATTY, "סגנון שיחתי", listOf(
+            "דיבור שיחתי", "סגנון דיבור שיחתי", "הסגנון השיחתי", "תשובות מפורטות", "התשובות המפורטות", "תשובות ארוכות", "התשובות הארוכות", "שיחתי",
+        ),
+            "אני עונה במשפטים מלאים וחמים, עם קצת הסבר ושאלת המשך כשמתאים. כשהוא כבוי, אני עונה בקצרה ולעניין."),
         VoiceSetting(TWO_FINGERS, "פתיחת העוזר בשתי אצבעות", listOf("נקישה כפולה", "שתי אצבעות"),
             "נקישה כפולה בשתי אצבעות, מכל מסך באפליקציה, פותחת אותי."),
         VoiceSetting(CHAT_SOUND, "צליל להודעות", listOf("צליל הודעות", "צלצול להודעות"),

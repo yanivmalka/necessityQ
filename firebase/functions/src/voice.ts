@@ -17,7 +17,7 @@ export const VOICE_DAILY_LIMIT = 300;
 export const MAX_SENTENCE = 300;
 export const MAX_LIST_LINES = 80;
 export const MAX_HISTORY = 6;
-export const MAX_REPLY = 400;
+export const MAX_REPLY = 700;
 export const MAX_ACTIONS = 15;
 
 /** Changes to a product. */
@@ -66,6 +66,8 @@ export interface VoiceRequest {
   due: VoiceProduct[];
   /** Precise mode (a setting): ask the kind or brand and the amount that were not said before adding. */
   precise: boolean;
+  /** Conversational style (a setting): fuller, warmer answers instead of a word or two. */
+  chatty: boolean;
   /** The settings the app lets the assistant change. */
   settings: VoiceSetting[];
 }
@@ -110,7 +112,7 @@ export function validateVoiceRequest(data: unknown): VoiceRequest | string {
     return /^[A-Z_]+$/.test(key) && label ? [{ key, label, on: r.on === true, about: str(r?.about, MAX_SETTING_ABOUT) }] : [];
   });
   const recipes = (Array.isArray(d.recipes) ? d.recipes : []).map((r) => str(r, 60)).filter(Boolean).slice(0, MAX_RECIPES);
-  return { householdId: d.householdId, sentence, list, history, people, shopping: d.shopping === true, recipes, usual: products(d.usual), due: products(d.due), precise: d.precise === true, settings };
+  return { householdId: d.householdId, sentence, list, history, people, shopping: d.shopping === true, recipes, usual: products(d.usual), due: products(d.due), precise: d.precise === true, chatty: d.chatty === true, settings };
 }
 
 export const VOICE_JSON_SCHEMA = {
@@ -253,6 +255,13 @@ Precise mode (only when the message says PRECISE MODE IS ON; otherwise ignore th
 - When several products are missing details, add the ones that are complete and ask about one or two at a time.
 - When they answer, add it with the amount and with the kind and brand in variant ("L תנובה", "3% טרה"). If they say it does not matter ("לא משנה", "סתם", "מה שיש"), add it as said, without asking again.
 
+Conversational style (only when the message says CONVERSATIONAL STYLE IS ON; otherwise ignore this part):
+- The household finds short answers curt and wants to talk with you as with a friendly person. This overrides the length limits below ("one or two short sentences", "at most two sentences", "one short question").
+- Answer in two to four full, natural, spoken Hebrew sentences, never a bare word or a fragment ("הוספתי." alone is too short). Say what you did in a whole sentence, then add one short helpful thing when there is one: what is still missing for what they are making, a tip on choosing or keeping the product, what is left on the list, or a gentle reminder of something about to run out.
+- When it fits, end with a natural follow-up question ("רוצים שאוסיף גם שמנת לרוטב?", "עוד משהו לארוחת שישי?"). Not after every sentence: not when they are clearly done, and not when they only gave a quick command while shopping.
+- Questions about food, cooking and saving are answered more fully, up to four sentences.
+- Everything else stays: no lists with symbols, no emoji, no markdown; reply "" where the rules say so (the voice and price actions, ignored sentences); never a price.
+
 How to answer:
 - reply: one or two short, warm, natural Hebrew sentences to be spoken aloud. No lists with symbols, no emoji, no markdown. Say what you did ("הוספתי עגבניות, ביצים ובצל לשקשוקה"). Address the person without assuming gender (prefer plural or neutral forms).
 - A purpose ("מה צריך לשקשוקה", "לעוגת שוקולד", "משהו לכריכים לילדים") becomes the few basic products it needs: add them, but leave out what is already on the list (say so) and what every kitchen has (salt, oil, water, spices).
@@ -275,7 +284,8 @@ export function voiceUserMessage(req: VoiceRequest): string {
     ? "(this is the first sentence)"
     : req.history.map((h) => `They said: ${h.said}\nYou answered: ${h.answer}`).join("\n");
   const mode = (req.shopping ? "They are now shopping (in the supermarket).\n" : "They are now preparing the list (not shopping).\n")
-    + (req.precise ? "PRECISE MODE IS ON: ask the kind or brand and the amount before adding (see the rules).\n" : "");
+    + (req.precise ? "PRECISE MODE IS ON: ask the kind or brand and the amount before adding (see the rules).\n" : "")
+    + (req.chatty ? "CONVERSATIONAL STYLE IS ON: answer in full, warm sentences (see the rules).\n" : "");
   const recipes = req.recipes.length === 0 ? "No saved recipes." : `Saved recipes: ${req.recipes.join(", ")}.`;
   const settings = req.settings.length === 0
     ? "None."

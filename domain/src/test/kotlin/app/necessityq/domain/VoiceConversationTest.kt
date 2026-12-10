@@ -130,6 +130,18 @@ class VoiceConversationTest {
     }
 
     @Test
+    fun `conversational style is told to the model, and can be turned on by voice`() = runBlocking {
+        val brain = FakeBrain(mapOf("מה צריך לשקשוקה" to VoiceTurn(emptyList(), "ביצים, עגבניות ובצל.", end = false)))
+        VoiceConversation("h", FakeList(), brain, chatty = { true }).respond("מה צריך לשקשוקה")
+        assertTrue(brain.lastState!!.chatty)
+        VoiceConversation("h", FakeList(), brain).respond("מה צריך לשקשוקה")
+        assertFalse(brain.lastState!!.chatty)
+        assertEquals(VoiceSettings.CHATTY to true, VoiceSettings.parse("תפעיל סגנון שיחתי")?.let { it.first.key to it.second })
+        assertEquals(VoiceSettings.CHATTY to false, VoiceSettings.parse("תכבה את התשובות המפורטות")?.let { it.first.key to it.second })
+        assertEquals(VoiceSettings.CHATTY to false, VoiceSettings.parse("תכבה את הסגנון השיחתי")?.let { it.first.key to it.second })
+    }
+
+    @Test
     fun `precise mode without the model asks the amount itself`() = runBlocking {
         val list = FakeList()
         val talk = VoiceConversation("h", list, brain = null, precise = { true })

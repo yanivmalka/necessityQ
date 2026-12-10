@@ -175,6 +175,16 @@ describe("voice assistant: the usual, the regulars and the sections", () => {
     expect(voiceUserMessage(off)).not.toContain("PRECISE MODE");
   });
 
+  it("conversational style is told to the model only when the app turns it on", () => {
+    const on = validateVoiceRequest({ householdId: "h1", sentence: "מה צריך לשקשוקה", chatty: true });
+    const off = validateVoiceRequest({ householdId: "h1", sentence: "מה צריך לשקשוקה" });
+    if (typeof on === "string" || typeof off === "string") throw new Error("invalid");
+    expect(on.chatty).toBe(true);
+    expect(off.chatty).toBe(false);
+    expect(voiceUserMessage(on)).toContain("CONVERSATIONAL STYLE IS ON");
+    expect(voiceUserMessage(off)).not.toContain("CONVERSATIONAL STYLE");
+  });
+
   it("settings are passed with their state, and a setting action keeps its key", () => {
     const r = validateVoiceRequest({
       householdId: "h1", sentence: "תכבה מבצעים",

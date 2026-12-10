@@ -298,6 +298,11 @@ class AppPrefs(context: Context) {
         get() = p.getBoolean("voice_assistant_precise", false)
         set(v) = p.edit().putBoolean("voice_assistant_precise", v).apply()
 
+    /** Conversational style: the voice assistant answers in full, warm sentences; off: short and to the point. */
+    var voiceAssistantChatty: Boolean
+        get() = p.getBoolean("voice_assistant_chatty", false)
+        set(v) = p.edit().putBoolean("voice_assistant_chatty", v).apply()
+
     /** The voice assistant is on: its microphone on the list and the two-finger tap open it. Off: hidden everywhere. */
     var voiceAssistantOn: Boolean
         get() = p.getBoolean("voice_assistant_on", true)

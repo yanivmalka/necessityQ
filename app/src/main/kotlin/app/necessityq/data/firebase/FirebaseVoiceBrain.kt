@@ -34,6 +34,7 @@ class FirebaseVoiceBrain(private val functions: FirebaseFunctions) : VoiceBrain 
             put("sentence", sentence)
             put("shopping", state.shopping)
             put("precise", state.precise)
+            put("chatty", state.chatty)
             put("settings", state.settings.map { mapOf("key" to it.key, "label" to it.label, "on" to it.on, "about" to it.about) })
             put("recipes", state.recipes)
             put("list", state.list.map { l ->

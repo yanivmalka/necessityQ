@@ -27,6 +27,8 @@ data class VoiceState(
     val due: List<VoiceProduct> = emptyList(),
     /** Precise mode: before adding, the model asks the kind or brand and the amount that were not said. */
     val precise: Boolean = false,
+    /** Conversational style: fuller, warmer answers, with a short explanation and a follow-up question when it fits. */
+    val chatty: Boolean = false,
     /** The settings the assistant may turn on or off, and whether each is on now. */
     val settings: List<VoiceSettingState> = emptyList(),
 )
@@ -180,6 +182,8 @@ class VoiceConversation(
     private val brain: VoiceBrain?,
     /** Precise mode (a setting): what is added is asked about until its kind, brand and amount are known. */
     private val precise: () -> Boolean = { false },
+    /** Conversational style (a setting): the model answers in full sentences rather than in a word or two. */
+    private val chatty: () -> Boolean = { false },
     private val people: () -> Double = { 0.0 },
     /** The time now, for small talk ("מה השעה?"). */
     private val now: () -> java.time.LocalDateTime = { java.time.LocalDateTime.now() },
@@ -914,6 +918,7 @@ class VoiceConversation(
         usual = ops.usuals().take(MAX_USUALS_FOR_MODEL).map { VoiceProduct(it.identity.displayName, it.quantity?.format()) },
         due = ops.dueItems().take(MAX_USUALS_FOR_MODEL).map { VoiceProduct(it.identity.displayName, it.quantity?.format()) },
         precise = precise(),
+        chatty = chatty(),
         settings = ops.settings().mapNotNull { (key, on) -> VoiceSettings.byKey(key)?.let { VoiceSettingState(key, it.label, on, it.about) } },
     )
 

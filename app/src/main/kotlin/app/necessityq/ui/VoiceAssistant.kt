@@ -399,6 +399,7 @@ fun VoiceAssistantSheet(vm: AppViewModel, systemDialog: Boolean, onClose: () -> 
     var level by remember { mutableFloatStateOf(0f) }
     var speaks by remember { mutableStateOf(vm.voiceAssistantSpeaks) }
     val precise by vm.voiceAssistantPreciseState.collectAsStateWithLifecycle()
+    val chatty by vm.voiceAssistantChattyState.collectAsStateWithLifecycle()
     // off: only the cart on the screen; the conversation goes on, and is kept and saved, all the same
     val showChat by vm.voiceAssistantChat.collectAsStateWithLifecycle()
     var canUndo by remember(conversation) { mutableStateOf(conversation.canUndo) }
@@ -686,6 +687,14 @@ fun VoiceAssistantSheet(vm: AppViewModel, systemDialog: Boolean, onClose: () -> 
                                     leadingIcon = { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.alpha(if (precise) 1f else 0f)) },
                                     onClick = {
                                         vm.voiceAssistantPrecise = !precise
+                                        menu = false
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("סגנון שיחתי: תשובות מלאות") },
+                                    leadingIcon = { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.alpha(if (chatty) 1f else 0f)) },
+                                    onClick = {
+                                        vm.voiceAssistantChatty = !chatty
                                         menu = false
                                     },
                                 )
