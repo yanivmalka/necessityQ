@@ -117,8 +117,9 @@ class VoiceConversationTest {
         assertEquals("הוספתי ביצים. שמעתי ביצים פעמיים ורשמתי פעם אחת. כמה ביצים צריך?", talk.respond("תוסיף ביצים וביצים").text)
         list.sync()
         assertEquals(listOf("ביצים"), list.open())
+        // eggs are sold in packs of 6, 12 or 30: two eggs are the smallest pack (#170)
         talk.respond("שתיים")
-        assertEquals(2.0, list.lines.single().quantity?.amount ?: 0.0, 0.0)
+        assertEquals(6.0, list.lines.single().quantity?.amount ?: 0.0, 0.0)
     }
 
     @Test
@@ -148,6 +149,23 @@ class VoiceConversationTest {
         // changing the amount by voice keeps to whole packs too
         talk.respond("תשנה את החלב ל-5 ליטר")
         assertEquals(Quantity(6.0, QuantityUnit.LITER), list.lines.single().quantity)
+    }
+
+    @Test
+    fun `every product is rounded to the packs it is sold in, also with no product chosen (#170)`() = runBlocking {
+        val list = FakeList()
+        val talk = VoiceConversation("h", list, brain = null)
+        val sugar = talk.respond("500 גרם סוכר").text
+        assertEquals(1000.0, list.lines.single().quantity!!.baseAmount, 1e-9)
+        assertTrue(sugar, sugar.contains("באריזות שלמות"))
+        val eggs = FakeList()
+        VoiceConversation("h", eggs, brain = null).respond("15 ביצים")
+        assertEquals(Quantity.pieces(18), eggs.lines.single().quantity)
+        // what is sold loose, or already whole packs, stays as said
+        val loose = FakeList()
+        val tomatoes = VoiceConversation("h", loose, brain = null).respond("3 עגבניות").text
+        assertEquals(Quantity.pieces(3), loose.lines.single().quantity)
+        assertFalse(tomatoes, tomatoes.contains("באריזות"))
     }
 
     @Test

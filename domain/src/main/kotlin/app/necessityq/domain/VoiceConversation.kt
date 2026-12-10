@@ -615,29 +615,36 @@ class VoiceConversation(
     /** Sets the amount of [line], in whole packs of the household's product, and says so. */
     private suspend fun changeAmount(line: ListLine, quantity: Quantity): VoiceReply {
         previous = VoiceCommand.Add(listOf(line.displayName))
-        val whole = wholePacks(line.itemId, line.displayName, quantity)
+        val whole = wholePacks(line.identity, quantity)
         ops.setQuantity(line, whole?.first ?: quantity)
         undoSteps.addLast(listOf(Step.Changed(line)))
         return VoiceReply(whole?.second ?: VoiceReplies.quantity(line.displayName, quantity))
     }
 
     /**
-     * [q] in whole packs of the product the household chose for the item ("3 ליטר חלב" in 2 L bottles: 4 ליטר, two
-     * bottles), and what to say about it; null when it already is whole packs, has no amount, or no product was chosen.
-     * Rounded up, as the price card counts it: a pack and a half is two packs at the till.
+     * [q] in whole packs, for every product (#82, #170), and what to say about it: in packs of the product the household
+     * chose for the item ("3 ליטר חלב" in 2 L bottles: 4 ליטר, two bottles), else in the sizes the item is sold in
+     * ([PackSizes]: "1.5 קילו סוכר" is 2 קילו, "15 ביצים" are 18). Null when it already is whole packs, has no amount,
+     * or the item is not sold in fixed packs. Rounded up, as the price card counts it: a pack and a half is two packs.
      */
-    private fun wholePacks(itemId: String, name: String, q: Quantity?): Pair<Quantity, String>? {
+    private fun wholePacks(item: ItemIdentity, q: Quantity?): Pair<Quantity, String>? {
         if (q == null) return null
-        val pack = ops.packOf(itemId) ?: return null
+        val pack = ops.packOf(item.id) ?: return soldInPacks(item, q)
         val content = pack.asContent(q)
-        val n = pack.packsIn(content) ?: return null
+        val n = pack.packsIn(content) ?: return soldInPacks(item, q)
         if (n > 1 - 1e-6 && kotlin.math.abs(n - Math.round(n)) < 1e-6) return null
         val whole = pack.covering(content) ?: return null
         val packs = pack.packsIn(whole)?.let { Math.round(it).toInt() } ?: return null
-        return whole to VoiceReplies.wholePacks(name, whole, pack, packs)
+        return whole to VoiceReplies.wholePacks(item.displayName, whole, pack, packs)
     }
 
-    private fun wholePacks(item: ItemIdentity, q: Quantity?) = wholePacks(item.id, item.displayName, q)
+    /** [q] in the pack sizes [item] is sold in, when no product was chosen for it; null when it already is. */
+    private fun soldInPacks(item: ItemIdentity, q: Quantity): Pair<Quantity, String>? {
+        val whole = PackSizes.toBuy(item.name, q, item.variant) ?: return null
+        if (whole.unit == q.unit && kotlin.math.abs(whole.amount - q.amount) < 1e-9) return null
+        if (kotlin.math.abs(whole.baseAmount - q.baseAmount) < 1e-9) return null
+        return whole to VoiceReplies.soldInPacks(item.displayName, whole, PackSizes.sizesFor(item.name, item.variant))
+    }
 
     /** [p] with its amount in whole packs; and what to say about it, when it was changed. */
     private fun inWholePacks(p: ProposedItem): Pair<ProposedItem, String?> =
@@ -847,7 +854,7 @@ class VoiceConversation(
             val line = lineFor(nameOf(a)) ?: run { notFound += nameOf(a); null } ?: continue
             val amount = a.item.amount ?: continue
             val unit = units[a.item.unit] ?: line.quantity?.unit ?: QuantityUnit.PIECE
-            val whole = wholePacks(line.itemId, line.displayName, Quantity(amount, unit))
+            val whole = wholePacks(line.identity, Quantity(amount, unit))
             whole?.let { extra += it.second }
             ops.setQuantity(line, whole?.first ?: Quantity(amount, unit))
             steps += Step.Changed(line)
@@ -1100,6 +1107,14 @@ object VoiceReplies {
         val counted = q.unit == QuantityUnit.PACKAGE || (q.unit == QuantityUnit.PIECE && pack.pieces == 1)
         val amount = if (counted) count else "${Quantity.formatNumber(q.amount)} ${spokenUnit(q)}, $count"
         return "רשמתי $name: $amount, לפי המוצר שבחרתם."
+    }
+
+    /** "רשמתי סוכר: 2 קילו, כי הוא נמכר באריזות של 1 קילו." in words that fit any product. */
+    fun soldInPacks(name: String, q: Quantity, sizes: List<Quantity>): String {
+        val amount = if (q.unit == QuantityUnit.PIECE) "${Quantity.formatNumber(q.amount)} יחידות" else "${Quantity.formatNumber(q.amount)} ${spokenUnit(q)}"
+        val of = sizes.take(3).joinToString(" או ") { s -> if (s.unit == QuantityUnit.PIECE) "${Quantity.formatNumber(s.amount)}" else "${Quantity.formatNumber(s.amount)} ${spokenUnit(s)}" }
+        return if (of.isBlank()) "רשמתי $name: $amount, באריזות שלמות."
+        else "רשמתי $name: $amount, באריזות שלמות של $of."
     }
 
     private fun packSpoken(pack: Pack): String {
